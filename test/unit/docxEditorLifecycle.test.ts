@@ -1,7 +1,6 @@
 import { strict as assert } from 'node:assert';
-import { readFileSync } from 'node:fs';
 import * as path from 'node:path';
-import { runInNewContext } from 'node:vm';
+import { runCompiled } from './runCompiled';
 import { describe, it } from 'mocha';
 import * as documentTransfer from '../../src/editor/documentTransfer';
 import * as protocol from '../../shared/protocol';
@@ -256,7 +255,7 @@ function createProvider(options: {
     '../../shared/documentExtensions': { stripDocumentExtension: (value: string) => value },
     '../../shared/exportDocument': { AUTO_PRINT_SCRIPT: '', addAutoPrintScript: (html: string) => html },
   };
-  runInNewContext(readFileSync(path.resolve(__dirname, '..', '..', 'src', 'editor', 'documentExporter.js'), 'utf8'), {
+  runCompiled(path.resolve(__dirname, '..', '..', 'src', 'editor', 'documentExporter.js'), {
     exports: exporterExports,
     require: (name: string) => exporterDependencies[name] ?? {},
     TextEncoder,
@@ -332,7 +331,7 @@ function createProvider(options: {
     },
   };
 
-  runInNewContext(readFileSync(path.resolve(__dirname, '..', '..', 'src', 'docxEditorProvider.js'), 'utf8'), {
+  runCompiled(path.resolve(__dirname, '..', '..', 'src', 'docxEditorProvider.js'), {
     exports,
     require: (name: string) => dependencies[name] ?? {},
     Uint8Array,

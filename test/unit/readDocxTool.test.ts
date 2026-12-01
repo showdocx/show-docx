@@ -1,7 +1,7 @@
 import { strict as assert } from 'node:assert';
 import { existsSync, readFileSync } from 'node:fs';
 import * as path from 'node:path';
-import { runInNewContext } from 'node:vm';
+import { runCompiled } from './runCompiled';
 import { describe, it } from 'mocha';
 import { DOCUMENT_EXTENSIONS } from '../../shared/documentExtensions';
 import { DocxFileTooLargeError, InvalidDocxError } from '../../src/errors';
@@ -100,7 +100,7 @@ function loadReadDocxTool(options: {
 
   const exports: Record<string, unknown> = {};
   const compiledPath = path.resolve(__dirname, '..', '..', 'src', 'lm', 'readDocxTool.js');
-  runInNewContext(readFileSync(compiledPath, 'utf8'), {
+  runCompiled(compiledPath, {
     exports,
     require: (name: string) => {
       if (!(name in dependencies)) {
@@ -182,7 +182,7 @@ function loadChatParticipant(options: {
 
   const exports: Record<string, unknown> = {};
   const compiledPath = path.resolve(__dirname, '..', '..', 'src', 'lm', 'chatParticipant.js');
-  runInNewContext(readFileSync(compiledPath, 'utf8'), {
+  runCompiled(compiledPath, {
     exports,
     require: (name: string) => {
       if (!(name in dependencies)) {

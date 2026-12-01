@@ -1,8 +1,7 @@
 import { strict as assert } from 'node:assert';
 import { createHash } from 'node:crypto';
-import { readFileSync } from 'node:fs';
 import * as path from 'node:path';
-import { runInNewContext } from 'node:vm';
+import { runCompiled } from './runCompiled';
 import { describe, it } from 'mocha';
 import * as documentExporter from '../../src/editor/documentExporter';
 import {
@@ -220,7 +219,7 @@ describe('Auto-print PDF export hardening', () => {
       },
       './editor/documentExporter': documentExporter,
     };
-    runInNewContext(readFileSync(path.resolve('dist-test/src/docxEditorProvider.js'), 'utf8'), {
+    runCompiled(path.resolve('dist-test/src/docxEditorProvider.js'), {
       exports,
       require: (name: string) => dependencies[name] ?? {},
       Uint8Array,

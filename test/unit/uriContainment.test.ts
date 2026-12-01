@@ -1,7 +1,6 @@
 import { strict as assert } from 'node:assert';
-import { readFileSync } from 'node:fs';
 import * as path from 'node:path';
-import { runInNewContext } from 'node:vm';
+import { runCompiled } from './runCompiled';
 import { describe, it } from 'mocha';
 
 interface FakeUri {
@@ -20,7 +19,7 @@ function fileUri(authority: string, uriPath: string): FakeUri {
 /** Loads the compiled module with physical containment answered by `contained`. */
 function load(contained: (target: string, base: string) => boolean): IsUriContained {
   const exports: Record<string, unknown> = {};
-  runInNewContext(readFileSync(path.resolve(__dirname, '..', '..', 'src', 'utils', 'uriContainment.js'), 'utf8'), {
+  runCompiled(path.resolve(__dirname, '..', '..', 'src', 'utils', 'uriContainment.js'), {
     exports,
     require: (name: string) => {
       if (name === 'node:path' || name === 'path') {return path;}

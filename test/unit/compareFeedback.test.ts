@@ -1,7 +1,6 @@
 import { strict as assert } from 'node:assert';
-import { readFileSync } from 'node:fs';
 import * as path from 'node:path';
-import { runInNewContext } from 'node:vm';
+import { runCompiled } from './runCompiled';
 import { describe, it } from 'mocha';
 import * as diffLabels from '../../src/diff/diffLabels';
 import { forNotification } from '../../src/utils/forNotification';
@@ -107,7 +106,7 @@ function load(): { module: CompareModule; events: string[]; provider: Provider }
     '../utils/forNotification': { forNotification },
   };
   const exports: Record<string, unknown> = {};
-  runInNewContext(readFileSync(path.resolve(__dirname, '..', '..', 'src', 'diff', 'compareWithHead.js'), 'utf8'), {
+  runCompiled(path.resolve(__dirname, '..', '..', 'src', 'diff', 'compareWithHead.js'), {
     exports,
     require: (name: string) => {
       if (!(name in dependencies)) {

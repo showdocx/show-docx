@@ -1,7 +1,6 @@
 import { strict as assert } from 'node:assert';
-import { readFileSync } from 'node:fs';
 import * as path from 'node:path';
-import { runInNewContext } from 'node:vm';
+import { runCompiled } from './runCompiled';
 import { describe, it } from 'mocha';
 import { isDocumentPath } from '../../shared/documentExtensions';
 import { disambiguateDiffLabels, isSameFilePath, sanitizeDiffUriLabel } from '../../src/diff/diffLabels';
@@ -264,8 +263,8 @@ function loadDiffHarness(options: {
     './git': { GitAbortedError, GitAccessDeniedError },
   };
 
-  runInNewContext(
-    readFileSync(path.resolve(__dirname, '..', '..', 'src', 'diff', 'diffProvider.js'), 'utf8'),
+  runCompiled(
+    path.resolve(__dirname, '..', '..', 'src', 'diff', 'diffProvider.js'),
     {
       exports: diffProviderExports,
       require: (name: string) => diffProviderDeps[name] ?? {},
@@ -317,8 +316,8 @@ function loadDiffHarness(options: {
     },
   };
 
-  runInNewContext(
-    readFileSync(path.resolve(__dirname, '..', '..', 'src', 'diff', 'compareWithHead.js'), 'utf8'),
+  runCompiled(
+    path.resolve(__dirname, '..', '..', 'src', 'diff', 'compareWithHead.js'),
     {
       exports: compareExports,
       require: (name: string) => compareDeps[name] ?? {},

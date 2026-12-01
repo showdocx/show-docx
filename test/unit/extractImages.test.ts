@@ -1,7 +1,7 @@
 import { strict as assert } from 'node:assert';
 import { readFileSync } from 'node:fs';
 import * as path from 'node:path';
-import { runInNewContext } from 'node:vm';
+import { runCompiled } from './runCompiled';
 import { describe, it } from 'mocha';
 import * as documentExtensions from '../../shared/documentExtensions';
 import * as documentFacts from '../../src/text/documentFacts';
@@ -100,7 +100,7 @@ async function extract(options: {
     './log': { getLog: () => ({ info: () => undefined, warn: () => undefined, error: () => undefined }) },
   };
   const exports: Record<string, unknown> = {};
-  runInNewContext(readFileSync(path.resolve(__dirname, '..', '..', 'src', 'extractImages.js'), 'utf8'), {
+  runCompiled(path.resolve(__dirname, '..', '..', 'src', 'extractImages.js'), {
     exports,
     require: (name: string) => {
       if (!(name in dependencies)) {

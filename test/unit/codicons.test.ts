@@ -1,7 +1,7 @@
 import { strict as assert } from 'node:assert';
 import { readFileSync, readdirSync } from 'node:fs';
 import * as path from 'node:path';
-import { runInNewContext } from 'node:vm';
+import { runCompiled } from './runCompiled';
 import { describe, it } from 'mocha';
 
 const ROOT = path.join(__dirname, '..', '..', '..');
@@ -141,7 +141,7 @@ describe('Codicon icon validation (O22)', () => {
           `${stats.pages ?? 0} pages, ${stats.words} words`,
       },
     };
-    runInNewContext(readFileSync(path.join(ROOT, 'dist-test', 'src', 'statusBar.js'), 'utf8'), {
+    runCompiled(path.join(ROOT, 'dist-test', 'src', 'statusBar.js'), {
       exports,
       require: (name: string) => dependencies[name] ?? {},
     });

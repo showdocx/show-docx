@@ -1,7 +1,7 @@
 import { strict as assert } from 'node:assert';
 import { readFileSync } from 'node:fs';
 import * as path from 'node:path';
-import { runInNewContext } from 'node:vm';
+import { runCompiled } from './runCompiled';
 import { describe, it } from 'mocha';
 import * as documentExporter from '../../src/editor/documentExporter';
 import * as documentTransfer from '../../src/editor/documentTransfer';
@@ -172,7 +172,7 @@ function captureWebviewHtmlFromProvider(): string {
     './watchFile': {},
   };
 
-  runInNewContext(readFileSync(path.join(ROOT, 'dist-test', 'src', 'docxEditorProvider.js'), 'utf8'), {
+  runCompiled(path.join(ROOT, 'dist-test', 'src', 'docxEditorProvider.js'), {
     exports,
     require: (name: string) => dependencies[name] ?? {},
   });

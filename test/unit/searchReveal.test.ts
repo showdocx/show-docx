@@ -1,7 +1,6 @@
 import { strict as assert } from 'node:assert';
-import { readFileSync } from 'node:fs';
 import * as path from 'node:path';
-import { runInNewContext } from 'node:vm';
+import { runCompiled } from './runCompiled';
 import { describe, it } from 'mocha';
 import JSZip from 'jszip';
 import * as docxLoader from '../../src/docxLoader';
@@ -80,7 +79,7 @@ function loadWorkspaceSearch() {
     '../log': { getLog: () => ({ warn: () => undefined, error: () => undefined }) },
     '../utils/workspaceExclude': { getWorkspaceExcludePattern: () => '' },
   };
-  runInNewContext(readFileSync(path.resolve(__dirname, '..', '..', 'src', 'search', 'workspaceSearch.js'), 'utf8'), {
+  runCompiled(path.resolve(__dirname, '..', '..', 'src', 'search', 'workspaceSearch.js'), {
     exports,
     require: (name: string) => dependencies[name] ?? {},
     Uint8Array,
