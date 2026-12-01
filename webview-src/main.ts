@@ -4,19 +4,34 @@ import DOMPurify from 'dompurify';
 import JSZip from 'jszip';
 import * as mammoth from 'mammoth';
 import './styles.css';
-import { CommentsController } from './comments';
-import { getButton, getElement } from './dom';
-import { createExportDocument, createPrintDocument } from './exportDocument';
-import { ContextMenu } from './contextMenu';
-import { OutlineController } from './outline';
+import { CommentsController, clearVisualCommentHighlights } from './comments';
+import { getButton, getElement, getScrollRatio, scrollTopFromRatio } from './dom';
+import { createExportDocument, createPrintDocument } from '../shared/exportDocument';
+import { composeTextRenderWarnings } from '../shared/renderWarnings';
+import { ContextMenu, readSelection } from './contextMenu';
+import { OutlineController, buildTextStyleMap, parseHeadingStylesXml } from './outline';
 import { PageIndicator } from './pages';
 import { PropertiesController } from './properties';
+import { VisualRenderGuard } from './renderGuard';
+import {
+  createPurifyConfig,
+  isExternalLink,
+  linkTarget,
+  neutralizeLinks,
+  sanitizeVmlStyle,
+  withoutExternalCssUrls,
+} from './sanitize';
 import { SearchController } from './search';
 import { StateManager } from './stateManager';
 import { Toolbar } from './toolbar';
+import { VISUAL_CLASS } from './types';
 import type {
+  DocumentChunkMessage,
   DocumentDetails,
+  DocumentMessage,
   DocumentMeta,
+  DocumentStartMessage,
+  HeadingStyle,
   IncomingMessage,
   PageTheme,
   RenderMode,
@@ -28,8 +43,10 @@ import { ZoomController } from './zoom';
 const vscode = acquireVsCodeApi<ViewerState>();
 const state = new StateManager(vscode);
 const viewport = getElement('viewport');
+viewport.tabIndex = -1;
 const loading = getElement('loading');
 const loadingLabel = getElement('loading-label');
+const progressTrack = document.getElementById('progress-track');
 const progressBar = getElement('progress-bar');
 const errorState = getElement('error-state');
 const errorMessage = getElement('error-message');
@@ -62,12 +79,18 @@ let visualFailed = false;
 let textRendered = false;
 let exportedTextHtml = '';
 let renderWarnings: string[] = [];
+let currentHeadingStyles: HeadingStyle[] = [];
+let detailsReceived = false;
+let textRenderedStyleMapKey = '';
 let chunkTransfer: {
   meta: DocumentMeta;
   totalChunks: number;
   chunks: Array<Uint8Array | undefined>;
 } | undefined;
 let scrollTimer: number | undefined;
+let scrollSpyFrame: number | undefined;
+let pendingScrollRestoreFrame: number | undefined;
+let pendingModeSwitchScrollRatio: number | undefined;
 let transferWatchdog: number | undefined;
 /**
  * What the host read out of the package, held until the document it belongs to
@@ -99,12 +122,16 @@ const outline = new OutlineController(getActiveContainer, (isOpen) => {
     properties.close();
   }
 });
-const comments = new CommentsController(getActiveContainer, (isOpen) => {
-  if (isOpen) {
-    outline.close();
-    properties.close();
-  }
-});
+const comments = new CommentsController(
+  getActiveContainer,
+  (isOpen) => {
+    if (isOpen) {
+      outline.close();
+      properties.close();
+    }
+  },
+  (markdown) => vscode.postMessage({ type: 'copySelection', text: markdown, kind: 'comments' }),
+);
 const properties = new PropertiesController((isOpen) => {
   if (isOpen) {
     outline.close();
@@ -137,9 +164,6 @@ const toolbar = new Toolbar({
   onSearchToggle: () => {
     search.toggle();
   },
-  onPrint: () => {
-    void exportPdf();
-  },
   onCyclePageTheme: () => {
     applyPageTheme(state.nextPageTheme());
   },
@@ -152,9 +176,12 @@ const pages = new PageIndicator(visualContainer, viewport, () => {
   vscode.postMessage({ type: 'requestGoToPage', pages: pages.count });
 });
 
-new ContextMenu(viewport, {
-  copySelection: (text) => vscode.postMessage({ type: 'copySelection', text }),
-  findInDocument: (text) => search.open(text),
+const contextMenu = new ContextMenu(viewport, {
+  copySelection: (text, kind) => vscode.postMessage({ type: 'copySelection', text, kind }),
+  findInDocument: (text) => {
+    cancelScrollRestore();
+    search.open(text);
+  },
   searchWorkspace: (text) => vscode.postMessage({ type: 'searchWorkspaceFor', text }),
   copyDocumentAsMarkdown: () => askHostFor('copyMarkdown'),
 });
@@ -163,12 +190,20 @@ const zoom = new ZoomController(
   viewport,
   zoomSurface,
   state,
-  (value, fit) => toolbar.updateZoom(value, fit),
+  (value, fit) => {
+    toolbar.updateZoom(value, fit);
+    outline.invalidateLayout();
+    pages.invalidateLayout();
+  },
 );
 
 // A fit is a mode, not a one-shot action: dragging the panel narrower keeps the
 // page fitted rather than leaving it at the width the panel used to be.
-new ResizeObserver(() => zoom.refit()).observe(viewport);
+new ResizeObserver(() => {
+  zoom.refit();
+  outline.invalidateLayout();
+  pages.invalidateLayout();
+}).observe(viewport);
 
 viewport.addEventListener('wheel', (event) => {
   zoom.handleWheel(event);
@@ -176,46 +211,111 @@ viewport.addEventListener('wheel', (event) => {
   // the editor would zoom underneath the document instead.
 }, { passive: false });
 
+// Keep visual comment popovers from clipping off the bottom edge of a page.
+visualContainer.addEventListener('mouseover', (event) => {
+  const ref = (event.target as Element | null)?.closest?.(`.${VISUAL_CLASS}-comment-ref`);
+  if (!ref) {
+    return;
+  }
+  const popover = ref.nextElementSibling;
+  const section = ref.closest<HTMLElement>(`section.${VISUAL_CLASS}`);
+  if (!(popover instanceof HTMLElement) || !popover.classList.contains(`${VISUAL_CLASS}-comment-popover`) || !section) {
+    return;
+  }
+  popover.classList.remove('popover-above');
+  const sectionRect = section.getBoundingClientRect();
+  const popoverRect = popover.getBoundingClientRect();
+  if (popoverRect.bottom > sectionRect.bottom - 4 && popoverRect.height < ref.getBoundingClientRect().top - sectionRect.top) {
+    popover.classList.add('popover-above');
+  }
+});
+
 toolbar.updateMode(state.value.mode);
 applyPageTheme(state.value.pageTheme);
 zoom.apply();
 
+/** The messages that carry a document. Only their failure means there is none to show. */
+const TRANSFER_MESSAGES: ReadonlySet<string> = new Set(['document', 'documentStart', 'documentChunk', 'documentEnd']);
+
 window.addEventListener('message', (event: MessageEvent<IncomingMessage>) => {
+  const type = event.data?.type;
   handleMessage(event.data).catch((error: unknown) => {
     console.error('ShowDocx could not process a host message:', error);
-    abortTransfer(toRenderError(error));
+    if (TRANSFER_MESSAGES.has(type) || !isDocumentShown()) {
+      abortTransfer(toRenderError(error), toErrorDetail(error));
+      return;
+    }
+    // A command failed — a zoom, a search, a page to go to. The document on
+    // screen is still good, so it stays; the host logs what went wrong.
+    reportFailure(`ShowDocx could not complete "${type}".`, error);
   });
 });
 
 window.addEventListener('keydown', (event) => {
-  if (!(event.ctrlKey || event.metaKey)) {
+  if (event.isComposing) {
     return;
   }
-  if (event.key === '+' || event.key === '=') {
+  if (event.key === 'Escape' && !event.defaultPrevented && search.isOpen) {
+    event.preventDefault();
+    search.close(true);
+    return;
+  }
+  if (isErrorShown()) {
+    return;
+  }
+  if (event.key === 'F3' && !event.altKey && !event.ctrlKey && !event.metaKey) {
+    if (!isDocumentShown()) {
+      return;
+    }
+    event.preventDefault();
+    if (search.isOpen) {
+      if (event.shiftKey) {
+        search.prev();
+      } else {
+        search.next();
+      }
+    } else {
+      const selected = readSelection(viewport);
+      search.open(selected || undefined);
+    }
+    return;
+  }
+  if (event.altKey || !(event.ctrlKey || event.metaKey)) {
+    return;
+  }
+  if (event.key === '+' || (event.key === '=' && !event.shiftKey)) {
     event.preventDefault();
     zoom.zoomIn();
-  } else if (event.key === '-') {
+  } else if (event.key === '-' && !event.shiftKey) {
     event.preventDefault();
     zoom.zoomOut();
-  } else if (event.key === '0') {
+  } else if (event.key === '0' && !event.shiftKey) {
     event.preventDefault();
     zoom.reset();
-  } else if (event.key === 'f' || event.key === 'F') {
+  } else if ((event.key === 'f' || event.key === 'F') && !event.shiftKey) {
     event.preventDefault();
-    search.open();
+    const selected = readSelection(viewport);
+    search.open(selected || undefined);
   }
-  // Ctrl/Cmd+P is deliberately left alone: it belongs to VS Code Quick Open.
-  // Printing is bound to showDocx.exportPdf in the keybindings contribution.
+  // Ctrl/Cmd+Shift+F is left alone for VS Code global search, and Ctrl/Cmd+P is
+  // left alone for VS Code Quick Open. Printing is bound to showDocx.exportPdf.
 });
 
 viewport.addEventListener('scroll', () => {
+  if (scrollSpyFrame === undefined) {
+    scrollSpyFrame = window.requestAnimationFrame(() => {
+      scrollSpyFrame = undefined;
+      outline.updateActiveFromScroll(viewport);
+      pages.syncFromScroll();
+    });
+  }
   if (scrollTimer !== undefined) {
     window.clearTimeout(scrollTimer);
   }
   scrollTimer = window.setTimeout(() => {
     state.setScrollTop(viewport.scrollTop);
   }, 120);
-});
+}, { passive: true });
 
 /**
  * Every link click is decided here, and nowhere else.
@@ -299,25 +399,39 @@ async function handleMessage(message: IncomingMessage): Promise<void> {
       }
       break;
     case 'zoomIn':
-      zoom.zoomIn();
+      if (!isErrorShown()) {
+        zoom.zoomIn();
+      }
       break;
     case 'zoomOut':
-      zoom.zoomOut();
+      if (!isErrorShown()) {
+        zoom.zoomOut();
+      }
       break;
     case 'zoomReset':
-      zoom.reset();
+      if (!isErrorShown()) {
+        zoom.reset();
+      }
       break;
     case 'fitWidth':
-      zoom.setFitMode('width');
+      if (!isErrorShown()) {
+        await applyFitMode('width');
+      }
       break;
     case 'fitPage':
-      zoom.setFitMode('page');
+      if (!isErrorShown()) {
+        await applyFitMode('page');
+      }
       break;
     case 'toggleMode':
-      await switchMode(state.value.mode === 'visual' ? 'text' : 'visual');
+      if (!isErrorShown()) {
+        await switchMode(state.value.mode === 'visual' ? 'text' : 'visual');
+      }
       break;
     case 'cyclePageTheme':
-      applyPageTheme(state.nextPageTheme());
+      if (!isErrorShown()) {
+        applyPageTheme(state.nextPageTheme());
+      }
       break;
     case 'documentDetails':
       receiveDetails({
@@ -327,37 +441,56 @@ async function handleMessage(message: IncomingMessage): Promise<void> {
       });
       break;
     case 'showProperties':
-      properties.open();
+      if (!isErrorShown()) {
+        properties.open();
+      }
       break;
     case 'goToPage':
-      if (typeof message.page === 'number') {
+      if (!isErrorShown() && typeof message.page === 'number') {
+        cancelScrollRestore();
         pages.goTo(message.page);
       }
       break;
     case 'search':
-      search.open(message.query);
+      if (!isErrorShown()) {
+        cancelScrollRestore();
+        search.open(message.query, {
+          targetIndex: message.index,
+          defer: !isActiveViewReady(),
+        });
+      }
       break;
     case 'requestExportHtml':
-      await exportHtml();
+      if (!isErrorShown()) {
+        await exportHtml();
+      }
       break;
     case 'requestExportMarkdown':
-      askHostFor('exportMarkdown');
+      if (!isErrorShown()) {
+        askHostFor('exportMarkdown');
+      }
       break;
     case 'requestCopyMarkdown':
-      askHostFor('copyMarkdown');
+      if (!isErrorShown()) {
+        askHostFor('copyMarkdown');
+      }
       break;
     case 'requestCopyText':
-      askHostFor('copyText');
+      if (!isErrorShown()) {
+        askHostFor('copyText');
+      }
       break;
     case 'requestExportPdf':
-      await exportPdf();
+      if (!isErrorShown()) {
+        await exportPdf();
+      }
       break;
     default:
       break;
   }
 }
 
-function receiveChunk(message: IncomingMessage): void {
+function receiveChunk(message: DocumentChunkMessage): void {
   if (
     !chunkTransfer
     || chunkTransfer.meta.transferId !== message.transferId
@@ -405,10 +538,41 @@ function clearTransfer(): void {
 }
 
 /** Fails an in-flight transfer, showing the error state with its retry button. */
-function abortTransfer(message: string): void {
+function abortTransfer(message: string, detail?: string): void {
   clearTransfer();
   showError(message);
-  vscode.postMessage({ type: 'error', message });
+  vscode.postMessage({ type: 'error', message, detail });
+}
+
+/** Whether a version of the document has been rendered and can stay on screen. */
+function isDocumentShown(): boolean {
+  return currentBuffer !== undefined && (visualRendered || textRendered);
+}
+
+/** Tells the host about a failure that leaves the document showing, so it is logged. */
+function reportFailure(message: string, error: unknown): void {
+  vscode.postMessage({ type: 'error', message, detail: toErrorDetail(error) });
+}
+
+/**
+ * An export that failed. It is not the document that failed, so a preview that
+ * is already showing stays where it is; the error page, with its retry button,
+ * is only for a document there is nothing of to show.
+ */
+function failExport(error: unknown, generation: number): void {
+  console.error('ShowDocx could not export the document:', error);
+  if (generation !== renderGeneration) {
+    // A newer version arrived meanwhile; its own render decides what is shown.
+    return;
+  }
+  if (isDocumentShown()) {
+    showContent();
+    reportFailure('ShowDocx could not export this document.', error);
+    return;
+  }
+  const message = toRenderError(error);
+  showError(message);
+  vscode.postMessage({ type: 'error', message, detail: toErrorDetail(error) });
 }
 
 /**
@@ -438,9 +602,21 @@ function receiveDetails(details: DocumentDetails): void {
 }
 
 function applyDetails(details: DocumentDetails): void {
+  const nextHeadingStyles = details.structure?.headingStyles ?? [];
+  currentHeadingStyles = nextHeadingStyles;
+  detailsReceived = true;
   properties.update(details.properties);
-  outline.setHeadingStyles(details.structure?.headingStyles ?? []);
+  outline.setHeadingStyles(nextHeadingStyles, true);
   comments.setStructure(details.structure);
+  if (textRendered) {
+    const nextStyleMapKey = buildTextStyleMap(nextHeadingStyles).join('\n');
+    if (nextStyleMapKey !== textRenderedStyleMapKey) {
+      textRendered = false;
+      if (state.value.mode === 'text' && currentBuffer) {
+        void renderMode('text');
+      }
+    }
+  }
 }
 
 /** Runs a task once every render queued before it has finished. */
@@ -469,19 +645,28 @@ async function acceptDocument(bytes: Uint8Array, meta: DocumentMeta): Promise<vo
       bytes.byteOffset,
       bytes.byteOffset + bytes.byteLength,
     ) as ArrayBuffer;
+  cancelScrollRestore();
+  pendingModeSwitchScrollRatio = undefined;
   renderGeneration += 1;
+  visualRenderGuard.reset();
+  clearVisualCommentHighlights();
+  zoomFrame.classList.remove('measuring');
   visualRendered = false;
   visualFailed = false;
   textRendered = false;
   exportedTextHtml = '';
   renderWarnings = [];
+  currentHeadingStyles = [];
+  detailsReceived = false;
+  textRenderedStyleMapKey = '';
   visualContainer.replaceChildren();
   textContainer.replaceChildren();
+  toolbar.setErrorState(false);
   toolbar.updateDocument(meta.fileName, meta.fileSize);
   toolbar.updateMode(state.value.mode);
   toolbar.updateWarnings([]);
   properties.update(undefined);
-  outline.setHeadingStyles([]);
+  outline.setHeadingStyles([], false);
   comments.setStructure(undefined);
   if (pendingDetails && pendingDetails.transferId === meta.transferId) {
     applyDetails(pendingDetails);
@@ -494,15 +679,49 @@ async function acceptDocument(bytes: Uint8Array, meta: DocumentMeta): Promise<vo
   await renderMode(state.value.mode);
 }
 
+function cancelScrollRestore(): void {
+  if (pendingScrollRestoreFrame !== undefined) {
+    window.cancelAnimationFrame(pendingScrollRestoreFrame);
+    pendingScrollRestoreFrame = undefined;
+  }
+}
+
+function isActiveViewReady(): boolean {
+  const rendered = state.value.mode === 'visual' ? visualRendered : textRendered;
+  return currentBuffer !== undefined
+    && rendered
+    && !getActiveContainer().classList.contains('hidden')
+    && !zoomFrame.classList.contains('hidden');
+}
+
+async function applyFitMode(mode: 'width' | 'page'): Promise<void> {
+  if (state.value.mode !== 'visual') {
+    if (visualFailed) {
+      return;
+    }
+    await switchMode('visual');
+  }
+  if (state.value.mode === 'visual') {
+    zoom.setFitMode(mode);
+  }
+}
+
 async function switchMode(mode: RenderMode): Promise<void> {
+  if (isErrorShown()) {
+    return;
+  }
+  if (mode !== state.value.mode && isActiveViewReady()) {
+    pendingModeSwitchScrollRatio = getScrollRatio(
+      viewport.scrollTop,
+      viewport.scrollHeight,
+      viewport.clientHeight,
+    );
+  }
   state.setMode(mode);
   toolbar.updateMode(mode);
   if (currentBuffer) {
     await renderMode(mode);
   }
-  outline.refresh();
-  comments.refresh();
-  search.refresh();
 }
 
 function renderMode(mode: RenderMode): Promise<void> {
@@ -522,7 +741,9 @@ async function renderModeNow(mode: RenderMode): Promise<void> {
       renderWarnings = renderWarnings.filter(
         (warning) => !warning.includes(VISUAL_FALLBACK_WARNING),
       );
-      // docx-preview requires the container to be attached and visible
+      // docx-preview requires the container to be attached and laid out;
+      // keep it invisible while measuring so half-drawn pages never flash.
+      zoomFrame.classList.add('measuring');
       zoomFrame.classList.remove('hidden');
       loading.classList.remove('hidden');
       visualContainer.classList.remove('hidden');
@@ -539,6 +760,10 @@ async function renderModeNow(mode: RenderMode): Promise<void> {
         toolbar.updateMode('text');
         mode = 'text' as RenderMode;
         // continue to text rendering below
+      } finally {
+        if (generation === renderGeneration) {
+          zoomFrame.classList.remove('measuring');
+        }
       }
 
       if (generation !== renderGeneration) {
@@ -565,15 +790,40 @@ async function renderModeNow(mode: RenderMode): Promise<void> {
     textContainer.classList.toggle('hidden', mode !== 'text');
     toolbar.updateWarnings(mode === 'text' ? renderWarnings : []);
     showContent();
-    requestAnimationFrame(() => {
-      viewport.scrollTop = state.value.scrollTop;
-    });
     zoom.refit();
     pages.refresh(mode === 'visual');
     reportPageCount();
     outline.refresh();
     comments.refresh();
-    search.refresh();
+
+    cancelScrollRestore();
+    const revealedMatch = search.refresh({ scrollToMatch: false });
+    outline.updateActiveFromScroll(viewport);
+    const savedScrollTop = state.value.scrollTop;
+    const modeSwitchRatio = pendingModeSwitchScrollRatio;
+    pendingModeSwitchScrollRatio = undefined;
+    pendingScrollRestoreFrame = window.requestAnimationFrame(() => {
+      pendingScrollRestoreFrame = undefined;
+      if (generation !== renderGeneration || state.value.mode !== mode) {
+        return;
+      }
+      // Do not clobber a match reveal with an older saved scroll position.
+      if (!revealedMatch) {
+        if (modeSwitchRatio !== undefined) {
+          const nextScrollTop = scrollTopFromRatio(
+            modeSwitchRatio,
+            viewport.scrollHeight,
+            viewport.clientHeight,
+          );
+          viewport.scrollTop = nextScrollTop;
+          state.setScrollTop(nextScrollTop);
+        } else {
+          viewport.scrollTop = savedScrollTop;
+        }
+      }
+      outline.updateActiveFromScroll(viewport);
+      pages.syncFromScroll();
+    });
   } catch (error: unknown) {
     if (generation !== renderGeneration) {
       return;
@@ -655,17 +905,22 @@ async function renderVisual(arrayBuffer: ArrayBuffer): Promise<void> {
 .${options.className}-continuation { list-style-type: none !important; }`;
   styleEl.appendChild(continuation);
 
+  // Restrict VML inline styles to a safe geometric allowlist so a hostile shape
+  // cannot position itself over the viewer chrome or request external resources.
+  for (const svg of visualContainer.querySelectorAll('svg[style]')) {
+    const safeStyle = sanitizeVmlStyle(svg.getAttribute('style') ?? '');
+    if (safeStyle) {
+      svg.setAttribute('style', safeStyle);
+    } else {
+      svg.removeAttribute('style');
+    }
+  }
+
   // docx-preview copies a hyperlink's target into href exactly as the document
   // states it. Text mode is sanitized by DOMPurify; this is the same rule for
   // the page layout, so a link that could never be followed does not look as
   // though it could.
   neutralizeLinks(visualContainer);
-}
-
-const EXTERNAL_LINK = /^(?:https?|mailto):/i;
-
-function isExternalLink(href: string): boolean {
-  return EXTERNAL_LINK.test(href);
 }
 
 /**
@@ -684,10 +939,6 @@ function findLink(event: MouseEvent): Element | undefined {
     }
   }
   return undefined;
-}
-
-function linkTarget(anchor: Element): string {
-  return (anchor.getAttribute('href') ?? anchor.getAttribute('xlink:href') ?? '').trim();
 }
 
 /**
@@ -710,70 +961,70 @@ function scrollToFragment(fragment: string): void {
     const escaped = CSS.escape(id);
     const target = container.querySelector(`#${escaped}, a[name="${escaped}"]`);
     if (target) {
+      cancelScrollRestore();
       target.scrollIntoView({ block: 'start' });
       return;
     }
   }
 }
 
-/** Removes every href that is neither a fragment nor an external link. */
-function neutralizeLinks(container: HTMLElement): void {
-  for (const anchor of container.querySelectorAll('a[href]')) {
-    const href = linkTarget(anchor);
-    if (!href.startsWith('#') && !isExternalLink(href)) {
-      anchor.removeAttribute('href');
-    }
-  }
-}
-
 async function renderText(arrayBuffer: ArrayBuffer): Promise<void> {
-  const options = {
-    styleMap: [
-      "p[style-name='toc 1'] => p.toc-1:fresh",
-      "p[style-name='toc 2'] => p.toc-2:fresh",
-      "p[style-name='toc 3'] => p.toc-3:fresh",
-      "p[style-name='toc 4'] => p.toc-4:fresh",
-      "p[style-name='toc 5'] => p.toc-5:fresh",
-      "p[style-name='Table of Contents'] => p.toc-title:fresh",
-      "p[style-name='Title'] => h1.document-title:fresh",
-      "p[style-name='Subtitle'] => p.document-subtitle:fresh"
-    ]
-  };
+  const inspection = await inspectTextPackage(
+    arrayBuffer,
+    detailsReceived ? currentHeadingStyles : undefined,
+  );
+  const styleMap = buildTextStyleMap(inspection.headingStyles);
+  textRenderedStyleMapKey = styleMap.join('\n');
+  if (!detailsReceived && inspection.headingStyles.length > 0) {
+    outline.setHeadingStyles(inspection.headingStyles, false);
+  }
   // mammoth drops w:del runs and inlines w:ins runs without reporting either, so
   // the text view silently differs from the visual view. Detect the markup here
   // and say so rather than letting the content change without explanation.
-  // The check reads the package on its own, so it runs alongside the
-  // conversion rather than before it.
-  const [trackedChanges, result] = await Promise.all([
-    hasTrackedChanges(arrayBuffer),
-    mammoth.convertToHtml({ arrayBuffer }, options),
-  ]);
-  exportedTextHtml = DOMPurify.sanitize(result.value, {
-    USE_PROFILES: { html: true },
-  });
-  textContainer.innerHTML = exportedTextHtml;
-  // Append rather than replace: a Visual-mode fallback warning was pushed before
-  // this call and must survive to reach the user.
-  renderWarnings = [
-    ...renderWarnings,
-    ...(trackedChanges ? [TRACKED_CHANGES_WARNING] : []),
-    ...result.messages.map((message) => message.message),
-  ];
+  const result = await mammoth.convertToHtml({ arrayBuffer }, { styleMap });
+  const sanitized = DOMPurify.sanitize(result.value, createPurifyConfig('text'));
+  textContainer.innerHTML = sanitized;
+  neutralizeLinks(textContainer);
+  wrapTextTables(textContainer);
+  exportedTextHtml = textContainer.innerHTML;
+  // Text mode renders again when the heading styles arrive, so its own
+  // findings replace the last render's instead of piling up behind them. A
+  // Visual-mode fallback warning was pushed before this call and survives.
+  renderWarnings = composeTextRenderWarnings(
+    renderWarnings,
+    [
+      ...(inspection.trackedChanges ? [TRACKED_CHANGES_WARNING] : []),
+      ...result.messages.map((message) => message.message),
+    ],
+    [VISUAL_FALLBACK_WARNING],
+  );
 }
 
 /**
- * Reports whether the document body carries revision markup. Advisory only — a
- * document that cannot be inspected is reported as having none. The trailing
- * non-letter guard keeps w:instrText and w:delText from matching.
+ * Inspects the DOCX package once for Text mode: detects revision markup
+ * (advisory only) and reads `word/styles.xml` heading styles when host
+ * `documentDetails` has not yet arrived.
  */
-async function hasTrackedChanges(arrayBuffer: ArrayBuffer): Promise<boolean> {
+async function inspectTextPackage(
+  arrayBuffer: ArrayBuffer,
+  knownHeadingStyles: HeadingStyle[] | undefined,
+): Promise<{ trackedChanges: boolean; headingStyles: HeadingStyle[] }> {
   try {
     const zip = await JSZip.loadAsync(arrayBuffer);
-    const body = await zip.file('word/document.xml')?.async('text');
-    return body !== undefined && /<w:(?:ins|del)[^a-zA-Z]/.test(body);
+    const [body, stylesXml] = await Promise.all([
+      zip.file('word/document.xml')?.async('text'),
+      knownHeadingStyles === undefined
+        ? zip.file('word/styles.xml')?.async('text')
+        : Promise.resolve(undefined),
+    ]);
+    const trackedChanges = body !== undefined && /<w:(?:ins|del)[^a-zA-Z]/.test(body);
+    const headingStyles = knownHeadingStyles !== undefined
+      ? knownHeadingStyles
+      : (stylesXml ? parseHeadingStylesXml(stylesXml) : []);
+    return { trackedChanges, headingStyles };
   } catch (error: unknown) {
-    console.warn('ShowDocx could not inspect the document for tracked changes:', error);
-    return false;
+    console.warn('ShowDocx could not inspect the document for text view metadata:', error);
+    return { trackedChanges: false, headingStyles: knownHeadingStyles ?? [] };
   }
 }
 
@@ -803,7 +1054,7 @@ async function exportHtmlNow(): Promise<void> {
       html: createExportDocument(currentMeta.fileName, exportedTextHtml),
     });
   } catch (error: unknown) {
-    showError(toRenderError(error));
+    failExport(error, generation);
   } finally {
     toolbar.setBusy(false);
   }
@@ -842,7 +1093,7 @@ async function exportPdfNow(): Promise<void> {
     showContent();
     vscode.postMessage({ type: 'exportPdf', html });
   } catch (error: unknown) {
-    showError(toRenderError(error));
+    failExport(error, generation);
   } finally {
     toolbar.setBusy(false);
   }
@@ -853,63 +1104,60 @@ async function exportPdfNow(): Promise<void> {
  * viewer, so it is preferred whichever mode the user is reading in; the semantic
  * text view is the fallback for a document Visual mode cannot render at all.
  */
+const visualRenderGuard = new VisualRenderGuard({
+  getGeneration: () => renderGeneration,
+  isVisualRendered: () => visualRendered,
+  isVisualFailed: () => visualFailed,
+  setVisualRendered: (value) => { visualRendered = value; },
+  setVisualFailed: (value) => { visualFailed = value; },
+  beginMeasuring: () => {
+    const visualWasHidden = visualContainer.classList.contains('hidden');
+    const textWasHidden = textContainer.classList.contains('hidden');
+    showLoading('Preparing page layout...', 75);
+    zoomFrame.classList.add('measuring');
+    zoomFrame.classList.remove('hidden');
+    visualContainer.classList.remove('hidden');
+    textContainer.classList.add('hidden');
+    return { visualWasHidden, textWasHidden };
+  },
+  endMeasuring: (saved) => {
+    zoomFrame.classList.remove('measuring');
+    visualContainer.classList.toggle('hidden', saved.visualWasHidden);
+    textContainer.classList.toggle('hidden', saved.textWasHidden);
+  },
+  clearVisual: () => {
+    visualContainer.replaceChildren();
+  },
+  renderVisual: (buffer) => renderVisual(buffer),
+  onError: (error) => {
+    console.warn('ShowDocx could not render the page layout for export:', error);
+  },
+});
+
 async function buildPrintableDocument(
   buffer: ArrayBuffer,
   meta: DocumentMeta,
   generation: number,
 ): Promise<string> {
-  if (await ensureVisualRendered(buffer, generation)) {
+  if (await visualRenderGuard.ensure(buffer, generation)) {
     const body = collectVisualBody();
     if (body) {
       return createPrintDocument(meta.fileName, collectVisualStyles(), body);
     }
   }
+  if (generation !== renderGeneration) {
+    return '';
+  }
 
   if (!textRendered) {
     showLoading('Preparing document for PDF...', 75);
     await renderText(buffer);
-    if (generation === renderGeneration) {
-      textRendered = true;
+    if (generation !== renderGeneration) {
+      return '';
     }
+    textRendered = true;
   }
   return createExportDocument(meta.fileName, exportedTextHtml);
-}
-
-/**
- * Renders Visual mode if it has not been rendered yet, so an export from Text
- * mode still produces pages. docx-preview measures the container while it
- * renders, so it has to be attached and visible even though Text mode is what
- * stays on screen afterwards.
- */
-async function ensureVisualRendered(buffer: ArrayBuffer, generation: number): Promise<boolean> {
-  if (visualRendered) {
-    return true;
-  }
-  if (visualFailed) {
-    return false;
-  }
-
-  const wasHidden = visualContainer.classList.contains('hidden');
-  showLoading('Preparing page layout...', 75);
-  zoomFrame.classList.remove('hidden');
-  visualContainer.classList.remove('hidden');
-  try {
-    await renderVisual(buffer);
-    if (generation === renderGeneration) {
-      visualRendered = true;
-    }
-    return true;
-  } catch (error: unknown) {
-    console.warn('ShowDocx could not render the page layout for export:', error);
-    if (generation !== renderGeneration) {
-      return false;
-    }
-    visualFailed = true;
-    visualContainer.replaceChildren();
-    return false;
-  } finally {
-    visualContainer.classList.toggle('hidden', wasHidden);
-  }
 }
 
 /** The CSS docx-preview generated for the current document. */
@@ -922,19 +1170,6 @@ function collectVisualStyles(): string {
     .map((style) => style.textContent ?? '')
     .join('\n');
   return withoutExternalCssUrls(rawCss);
-}
-
-/** Keep exports self-contained; a font data URL must have a font MIME and base64 payload. */
-function withoutExternalCssUrls(css: string): string {
-  return css
-    .replace(/@import\b[^;]*(?:;|$)/gi, '')
-    .replace(/url\s*\(([^)]*)\)/gi, (whole, rawTarget: string) => {
-      const target = rawTarget.trim().replace(/^['"]|['"]$/g, '');
-      return /^#[a-z0-9_.:-]+$/i.test(target)
-        || /^data:(?:image\/(?:png|jpeg|gif|webp|svg\+xml)|font\/(?:ttf|otf|woff2?));base64,[a-z0-9+/]+={0,2}$/i.test(target)
-        ? whole
-        : 'none';
-    });
 }
 
 /**
@@ -954,6 +1189,14 @@ function collectVisualBody(): string {
         parent.insertBefore(mark.firstChild, mark);
       }
       parent.removeChild(mark);
+    }
+  }
+  for (const svg of clone.querySelectorAll('svg[style]')) {
+    const safeStyle = sanitizeVmlStyle(svg.getAttribute('style') ?? '');
+    if (safeStyle) {
+      svg.setAttribute('style', safeStyle);
+    } else {
+      svg.removeAttribute('style');
     }
   }
   for (const element of clone.querySelectorAll('[style]')) {
@@ -992,17 +1235,31 @@ function collectVisualBody(): string {
       element.removeAttribute('xlink:href');
     }
   }
-  return DOMPurify.sanitize(clone.innerHTML, {
-    USE_PROFILES: { html: true, svg: true, svgFilters: true, mathMl: true },
-    FORBID_TAGS: ['form', 'input', 'button', 'select', 'textarea', 'script', 'style', 'iframe', 'frame', 'object', 'embed'],
-    FORBID_ATTR: ['action', 'formaction', 'method'],
-    ALLOWED_URI_REGEXP: /^(?:#|https?:|mailto:|data:image\/(?:png|jpeg|gif|webp|svg\+xml);base64,)/i,
-  });
+  return DOMPurify.sanitize(clone.innerHTML, createPurifyConfig('visual'));
+}
+
+/** Wraps Text-mode tables in a scroll container so `display: table` keeps ARIA table semantics. */
+function wrapTextTables(container: HTMLElement): void {
+  for (const table of [...container.querySelectorAll('table')]) {
+    if (table.parentElement?.classList.contains('table-scroll')) {
+      continue;
+    }
+    const wrapper = document.createElement('div');
+    wrapper.className = 'table-scroll';
+    table.parentNode?.insertBefore(wrapper, table);
+    wrapper.appendChild(table);
+  }
+}
+
+function isErrorShown(): boolean {
+  return !errorState.classList.contains('hidden');
 }
 
 function showLoading(label: string, progress: number): void {
+  const clamped = Math.min(100, Math.max(0, progress));
   loadingLabel.textContent = label;
-  progressBar.style.width = `${Math.min(100, Math.max(0, progress))}%`;
+  progressBar.style.width = `${clamped}%`;
+  progressTrack?.setAttribute('aria-valuenow', String(Math.round(clamped)));
   loading.classList.remove('hidden');
   errorState.classList.add('hidden');
   zoomFrame.classList.add('hidden');
@@ -1010,9 +1267,11 @@ function showLoading(label: string, progress: number): void {
 
 function showContent(): void {
   progressBar.style.width = '100%';
+  progressTrack?.setAttribute('aria-valuenow', '100');
   loading.classList.add('hidden');
   errorState.classList.add('hidden');
   zoomFrame.classList.remove('hidden');
+  toolbar.setErrorState(false);
 }
 
 function showError(message: string): void {
@@ -1020,9 +1279,15 @@ function showError(message: string): void {
   loading.classList.add('hidden');
   zoomFrame.classList.add('hidden');
   errorState.classList.remove('hidden');
+  search.close(false);
+  outline.close(false);
+  comments.close(false);
+  properties.close(false);
+  contextMenu.hide(false);
+  toolbar.setErrorState(true);
 }
 
-function readDocumentMeta(message: IncomingMessage): DocumentMeta {
+function readDocumentMeta(message: DocumentMessage | DocumentStartMessage): DocumentMeta {
   if (
     message.transferId === undefined
     || message.fileName === undefined

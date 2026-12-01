@@ -1,7 +1,16 @@
 import * as vscode from 'vscode';
-import { compareWithHead, isComparableDocx, readDocxAtRef } from './diff/compareWithHead';
-import { DIFF_SCHEME, DocxDiffContentProvider } from './diff/diffProvider';
+import {
+  CompareSelection,
+  compareSelected,
+  compareWithHead,
+  compareWithRevision,
+  isComparableDocx,
+  readDocxAtRef,
+} from './diff/compareWithHead';
+import { DIFF_SCHEME, DocxDiffContentProvider, documentUriOf } from './diff/diffProvider';
 import { DocxEditorProvider } from './docxEditorProvider';
+import type { SearchRevealTarget } from './docxEditorProvider';
+import { DocxFileTooLargeError } from './errors';
 import { extractImages } from './extractImages';
 import { cancelMirrorRefresh, disposeMirrorRefreshes, scheduleMirrorRefresh, writeWorkspaceMirrors } from './mirror/markdownMirror';
 import { DocumentTextIndex, showWorkspaceSearch } from './search/workspaceSearch';
@@ -33,57 +42,97 @@ export function activate(context: vscode.ExtensionContext): ShowDocxTestApi | un
     maxFileSize: () => provider.maxFileSize,
   });
 
-  const documentWatcher = vscode.workspace.createFileSystemWatcher('**/' + SEARCH_FILENAME_PATTERN);
   const mirrorHost = {
     read: (uri: vscode.Uri) => provider.readDocument(uri),
     zipValidationOptions: () => zipValidationOptionsFor(provider.maxFileSize),
   };
+
+  let searchActive = false;
+  let watcherDisposables: vscode.Disposable[] = [];
+
+  const disposeDocumentWatcher = (): void => {
+    for (const disposable of watcherDisposables) {
+      disposable.dispose();
+    }
+    watcherDisposables = [];
+  };
+
+  const syncDocumentWatcher = (): void => {
+    const needed = searchActive || isMarkdownMirrorEnabled();
+    if (needed && watcherDisposables.length === 0) {
+      const documentWatcher = vscode.workspace.createFileSystemWatcher('**/' + SEARCH_FILENAME_PATTERN);
+      watcherDisposables = [
+        documentWatcher,
+        documentWatcher.onDidChange((uri) => {
+          documentText.forget(uri);
+          scheduleMirrorRefresh(uri, mirrorHost);
+        }),
+        documentWatcher.onDidCreate((uri) => {
+          documentText.forget(uri);
+          scheduleMirrorRefresh(uri, mirrorHost);
+        }),
+        documentWatcher.onDidDelete((uri) => {
+          documentText.forget(uri);
+          cancelMirrorRefresh(uri);
+        }),
+      ];
+    } else if (!needed && watcherDisposables.length > 0) {
+      disposeDocumentWatcher();
+    }
+  };
+
+  syncDocumentWatcher();
   context.subscriptions.push(
-    documentWatcher,
-    documentWatcher.onDidChange((uri) => {
-      documentText.forget(uri);
-      scheduleMirrorRefresh(uri, mirrorHost);
-    }),
-    documentWatcher.onDidCreate((uri) => {
-      documentText.forget(uri);
-      scheduleMirrorRefresh(uri, mirrorHost);
-    }),
-    documentWatcher.onDidDelete((uri) => {
-      documentText.forget(uri);
-      cancelMirrorRefresh(uri);
-    }),
+    { dispose: disposeDocumentWatcher },
     { dispose: disposeMirrorRefreshes },
   );
 
   const diffProvider = new DocxDiffContentProvider({
     readWorkingTree: (uri) => provider.readDocument(uri),
-    readAtRef: async (uri, ref) => {
+    checkWorkingTree: async (uri) => {
+      const stat = await vscode.workspace.fs.stat(uri);
+      const maxSize = provider.maxFileSize;
+      if (stat.size > maxSize) {
+        throw new DocxFileTooLargeError(stat.size, maxSize);
+      }
+    },
+    readAtRef: async (uri, ref, commitPath, signal, location) => {
       // A comparison restored from an earlier session reaches here without the
       // command's own check.
       if (!vscode.workspace.isTrusted) {
         throw new Error('ShowDocx does not run git in a restricted workspace.');
       }
+      if (uri.scheme !== 'file' || !vscode.workspace.getWorkspaceFolder(uri)) {
+        throw new Error('ShowDocx only runs git for documents inside an open trusted workspace folder.');
+      }
       const maxSize = provider.maxFileSize;
-      return validateDocxBytes(await readDocxAtRef(uri, ref, maxSize), maxSize);
+      return validateDocxBytes(
+        await readDocxAtRef(uri, ref, maxSize, commitPath, signal, location),
+        maxSize,
+      );
     },
     watch: watchFile,
     zipValidationOptions: () => zipValidationOptionsFor(provider.maxFileSize),
   });
+  const compareSelection = new CompareSelection();
 
   /**
-   * The explorer and SCM menus pass the file they were invoked on; the palette
-   * and the editor title bar pass nothing, so the focused document stands in.
+   * The Explorer, editor title and Source Control menus pass what they were
+   * invoked on; the palette and keybindings pass nothing, so the focused
+   * document, or the document behind a focused ShowDocx diff, stands in. A menu
+   * that passed something other than a Word document gets no stand-in: the
+   * Source Control menu shows for every changed file, and acting on whichever
+   * document happened to be focused instead would compare the wrong one.
    */
-  const resolveCompareTarget = (uri?: vscode.Uri): vscode.Uri | undefined => {
-    if (isComparableDocx(uri)) {
-      return uri;
+  const resolveDocumentTarget = (argument?: unknown): vscode.Uri | undefined => {
+    if (argument !== undefined) {
+      return documentUriOf(argument);
     }
     const active = provider.getActiveDocumentUri();
     if (isComparableDocx(active)) {
       return active;
     }
-    const editorUri = vscode.window.activeTextEditor?.document.uri;
-    return isComparableDocx(editorUri) ? editorUri : undefined;
+    return documentUriOf(vscode.window.activeTextEditor?.document.uri);
   };
 
   // Undefined on a VS Code without the language model tool API, which is the
@@ -102,7 +151,7 @@ export function activate(context: vscode.ExtensionContext): ShowDocxTestApi | un
   // Undefined on a VS Code without the chat API, which is supported rather than
   // a failure, for the same reason the tool above is feature-detected.
   const chatParticipant = registerChatParticipant(context, {
-    activeDocument: () => provider.getActiveDocumentUri(),
+    activeDocument: () => provider.getLastVisibleDocumentUri(),
     read: (uri) => provider.readDocument(uri),
     zipValidationOptions: () => zipValidationOptionsFor(provider.maxFileSize),
   });
@@ -113,15 +162,33 @@ export function activate(context: vscode.ExtensionContext): ShowDocxTestApi | un
   context.subscriptions.push(
     log,
     diffProvider,
+    compareSelection,
     vscode.workspace.registerTextDocumentContentProvider(DIFF_SCHEME, diffProvider),
-    vscode.commands.registerCommand('showDocx.compareWithHead', async (uri?: vscode.Uri) => {
-      await compareWithHead(resolveCompareTarget(uri), diffProvider);
+    vscode.commands.registerCommand('showDocx.compareWithHead', async (argument?: unknown) => {
+      await compareWithHead(resolveDocumentTarget(argument), diffProvider);
+    }),
+    vscode.commands.registerCommand('showDocx.compareWithRevision', async (argument?: unknown) => {
+      await compareWithRevision(resolveDocumentTarget(argument), diffProvider);
+    }),
+    vscode.commands.registerCommand(
+      'showDocx.compareSelected',
+      async (clickedUri?: vscode.Uri, selectedUris?: readonly vscode.Uri[] | vscode.Uri) => {
+        await compareSelected(clickedUri, selectedUris, diffProvider);
+      },
+    ),
+    vscode.commands.registerCommand('showDocx.selectForCompare', async (argument?: unknown) => {
+      await compareSelection.select(resolveDocumentTarget(argument));
+    }),
+    vscode.commands.registerCommand('showDocx.compareWithSelected', async (argument?: unknown) => {
+      await compareSelection.compareWith(resolveDocumentTarget(argument), diffProvider);
     }),
     vscode.commands.registerCommand('showDocx.showLog', () => {
       log.show();
     }),
-    vscode.commands.registerCommand('showDocx.openWith', async (uri?: vscode.Uri) => {
-      const target = uri ?? vscode.window.activeTextEditor?.document.uri;
+    // Also the diff editor's way back to the preview: its title bar passes the
+    // side it shows, which stands for the document that side was read from.
+    vscode.commands.registerCommand('showDocx.openWith', async (argument?: unknown) => {
+      const target = resolveDocumentTarget(argument);
       if (!target) {
         void vscode.window.showWarningMessage('Select a DOCX file to open with ShowDocx.');
         return;
@@ -147,6 +214,8 @@ export function activate(context: vscode.ExtensionContext): ShowDocxTestApi | un
       provider.sendToActivePanel('search');
     }),
     vscode.commands.registerCommand('showDocx.searchWorkspace', (query?: unknown) => {
+      searchActive = true;
+      syncDocumentWatcher();
       showWorkspaceSearch(documentText, typeof query === 'string' ? query : undefined);
     }),
     vscode.commands.registerCommand('showDocx.showProperties', () => {
@@ -155,18 +224,19 @@ export function activate(context: vscode.ExtensionContext): ShowDocxTestApi | un
     vscode.commands.registerCommand('showDocx.writeMarkdownMirror', async () => {
       await writeWorkspaceMirrors(mirrorHost);
     }),
-    vscode.commands.registerCommand('showDocx.extractImages', async (uri?: vscode.Uri) => {
-      await extractImages(resolveCompareTarget(uri), {
+    vscode.commands.registerCommand('showDocx.extractImages', async (argument?: unknown) => {
+      await extractImages(resolveDocumentTarget(argument), {
         read: (target) => provider.readDocument(target),
         zipValidationOptions: () => zipValidationOptionsFor(provider.maxFileSize),
       });
     }),
     // Opens the in-document search already carrying a query. Not in the command
     // palette: it takes an argument, and the workspace search is what sends it.
-    vscode.commands.registerCommand('showDocx.searchFor', (query?: unknown) => {
-      provider.sendToActivePanel('search', {
-        query: typeof query === 'string' ? query : undefined,
-      });
+    vscode.commands.registerCommand('showDocx.searchFor', (query?: unknown, target?: unknown) => {
+      provider.revealSearchHit(
+        typeof query === 'string' ? query : undefined,
+        parseSearchRevealTarget(target),
+      );
     }),
     vscode.commands.registerCommand('showDocx.zoomIn', () => {
       provider.sendToActivePanel('zoomIn');
@@ -193,6 +263,15 @@ export function activate(context: vscode.ExtensionContext): ShowDocxTestApi | un
       if (event.affectsConfiguration('showDocx')) {
         provider.broadcastSettings();
       }
+      if (event.affectsConfiguration('showDocx.markdownMirror')) {
+        syncDocumentWatcher();
+      }
+    }),
+    vscode.workspace.onDidChangeWorkspaceFolders(() => {
+      syncDocumentWatcher();
+    }),
+    vscode.workspace.onDidGrantWorkspaceTrust(() => {
+      syncDocumentWatcher();
     }),
   );
 
@@ -214,4 +293,54 @@ export function activate(context: vscode.ExtensionContext): ShowDocxTestApi | un
 export function deactivate(): void {
   // Disposables registered in the extension context handle cleanup.
   disposeLog();
+}
+
+function isMarkdownMirrorEnabled(): boolean {
+  if (!vscode.workspace.isTrusted) {
+    return false;
+  }
+  if (vscode.workspace.getConfiguration('showDocx').get<string>('markdownMirror', 'off') === 'onChange') {
+    return true;
+  }
+  for (const folder of vscode.workspace.workspaceFolders ?? []) {
+    if (vscode.workspace.getConfiguration('showDocx', folder.uri).get<string>('markdownMirror', 'off') === 'onChange') {
+      return true;
+    }
+  }
+  return false;
+}
+
+function parseSearchRevealTarget(target: unknown): SearchRevealTarget | undefined {
+  if (typeof target === 'number') {
+    return Number.isInteger(target) && target >= 0 ? { matchIndex: target } : undefined;
+  }
+  if (!target || typeof target !== 'object') {
+    return undefined;
+  }
+  const candidate = target as { uri?: unknown; matchIndex?: unknown; line?: unknown };
+  const uri = isUriLike(candidate.uri) ? candidate.uri : undefined;
+  const matchIndex = typeof candidate.matchIndex === 'number'
+    && Number.isInteger(candidate.matchIndex)
+    && candidate.matchIndex >= 0
+    ? candidate.matchIndex
+    : undefined;
+  const line = typeof candidate.line === 'number'
+    && Number.isInteger(candidate.line)
+    && candidate.line >= 0
+    ? candidate.line
+    : undefined;
+  if (uri === undefined && matchIndex === undefined && line === undefined) {
+    return undefined;
+  }
+  return { uri, matchIndex, line };
+}
+
+function isUriLike(value: unknown): value is vscode.Uri {
+  if (!value || typeof value !== 'object') {
+    return false;
+  }
+  const candidate = value as Partial<vscode.Uri>;
+  return typeof candidate.scheme === 'string'
+    && typeof candidate.path === 'string'
+    && typeof candidate.toString === 'function';
 }

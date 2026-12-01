@@ -1,8 +1,15 @@
 import type * as vscode from 'vscode';
+import { bytesEqual } from './utils/bytes';
 
 export interface DocxDocumentHost {
   readFile(uri: vscode.Uri): PromiseLike<Uint8Array>;
   watch(uri: vscode.Uri, onChange: () => void): vscode.Disposable;
+  /**
+   * Rejects bytes that must not replace the document, such as a file another
+   * editor has only half written. Reading checks the size and the signature;
+   * this checks the whole package.
+   */
+  validate?(data: Uint8Array): PromiseLike<void>;
 }
 
 class EventEmitter<T> implements vscode.Disposable {
@@ -106,8 +113,15 @@ export class DocxDocument implements vscode.CustomDocument {
           if (this.disposed) {
             return;
           }
-          if (options.onlyIfChanged && sameBytes(data, this.dataValue)) {
+          if (options.onlyIfChanged && bytesEqual(data, this.dataValue)) {
             continue;
+          }
+          // The last good version stays in place, and on screen, until the new
+          // bytes are known to be a whole document. A rejection is reported
+          // like a failed read; the next change on disk tries again.
+          await this.host.validate?.(data);
+          if (this.disposed) {
+            return;
           }
           this.dataValue = data;
           this.changeEmitter.fire(data);
@@ -131,16 +145,4 @@ export class DocxDocument implements vscode.CustomDocument {
     this.changeEmitter.dispose();
     this.errorEmitter.dispose();
   }
-}
-
-function sameBytes(left: Uint8Array, right: Uint8Array): boolean {
-  if (left.byteLength !== right.byteLength) {
-    return false;
-  }
-  for (let index = 0; index < left.byteLength; index += 1) {
-    if (left[index] !== right[index]) {
-      return false;
-    }
-  }
-  return true;
 }

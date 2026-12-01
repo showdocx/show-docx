@@ -1,5 +1,5 @@
 diff --git a/node_modules/docx-preview/dist/docx-preview.js b/node_modules/docx-preview/dist/docx-preview.js
-index d8e0043..b78c8e0 100644
+index d8e0043..cc183c2 100644
 --- a/node_modules/docx-preview/dist/docx-preview.js
 +++ b/node_modules/docx-preview/dist/docx-preview.js
 @@ -43,10 +43,16 @@
@@ -21,7 +21,25 @@ index d8e0043..b78c8e0 100644
      }
      function splitPath(path) {
          let si = path.lastIndexOf('/') + 1;
-@@ -118,10 +124,14 @@
+@@ -68,7 +74,7 @@
+         return array.reduce((a, x) => {
+             a[by(x)] = x;
+             return a;
+-        }, {});
++        }, Object.create(null));
+     }
+     function blobToBase64(blob) {
+         return new Promise((resolve, reject) => {
+@@ -90,6 +96,8 @@
+         const source = sources.shift();
+         if (isObject(target) && isObject(source)) {
+             for (const key in source) {
++                if (key === "__proto__" || key === "constructor" || key === "prototype")
++                    continue;
+                 if (isObject(source[key])) {
+                     const val = target[key] ?? (target[key] = {});
+                     mergeDeep(val, source[key]);
+@@ -118,10 +126,14 @@
          Point: { mul: 1, unit: "pt" },
          Percent: { mul: 0.02, unit: "%" }};
      function convertLength(val, usage = LengthUsage.Dxa) {
@@ -38,7 +56,7 @@ index d8e0043..b78c8e0 100644
          if (usage.min && usage.max)
              num = clamp(num, usage.min, usage.max);
          return `${num.toFixed(2)}${usage.unit}`;
-@@ -539,18 +549,18 @@
+@@ -539,18 +551,18 @@
          }));
      }
      function parseNumbering$1(elem, xml) {
@@ -52,19 +70,16 @@ index d8e0043..b78c8e0 100644
                      break;
                  case "ilvl":
 -                    result.level = xml.intAttr(e, "val");
--                    break;
--            }
--        }
--        return result;
 +                    result.level = parseDecimal(xml.attr(e, "val"), 0, 8);
-+                    break;
-+            }
-+        }
+                     break;
+             }
+         }
+-        return result;
 +        return result.id != null && result.level != null ? result : null;
      }
  
      function parseNumberingPart(elem, xml) {
-@@ -576,13 +586,13 @@
+@@ -576,13 +588,13 @@
      }
      function parseNumbering(elem, xml) {
          let result = {
@@ -80,7 +95,7 @@ index d8e0043..b78c8e0 100644
                      break;
                  case "lvlOverride":
                      result.overrides.push(parseNumberingLevelOverrride(e, xml));
-@@ -593,7 +603,7 @@
+@@ -593,7 +605,7 @@
      }
      function parseAbstractNumbering(elem, xml) {
          let result = {
@@ -89,7 +104,7 @@ index d8e0043..b78c8e0 100644
              levels: []
          };
          for (let e of xml.elements(elem)) {
-@@ -619,15 +629,15 @@
+@@ -619,15 +631,15 @@
      }
      function parseNumberingLevel(elem, xml) {
          let result = {
@@ -108,7 +123,7 @@ index d8e0043..b78c8e0 100644
                      break;
                  case "numFmt":
                      result.format = xml.attr(e, "val");
-@@ -639,7 +649,7 @@
+@@ -639,7 +651,7 @@
                      result.justification = xml.attr(e, "val");
                      break;
                  case "lvlPicBulletId":
@@ -117,7 +132,7 @@ index d8e0043..b78c8e0 100644
                      break;
                  case "pStyle":
                      result.paragraphStyle = xml.attr(e, "val");
-@@ -656,12 +666,12 @@
+@@ -656,12 +668,12 @@
      }
      function parseNumberingLevelOverrride(elem, xml) {
          let result = {
@@ -132,7 +147,7 @@ index d8e0043..b78c8e0 100644
                      break;
                  case "lvl":
                      result.numberingLevel = parseNumberingLevel(e, xml);
-@@ -675,7 +685,7 @@
+@@ -675,7 +687,7 @@
          var shape = pict && xml.element(pict, "shape");
          var imagedata = shape && xml.element(shape, "imagedata");
          return imagedata ? {
@@ -141,7 +156,7 @@ index d8e0043..b78c8e0 100644
              referenceId: xml.attr(imagedata, "id"),
              style: xml.attr(shape, "style")
          } : null;
-@@ -1193,7 +1203,11 @@
+@@ -1193,7 +1205,11 @@
          }
          async loadFont(id, key) {
              const x = await this.loadResource(this.fontTablePart, id, "uint8array");
@@ -154,7 +169,27 @@ index d8e0043..b78c8e0 100644
          }
          async loadAltChunk(id, part) {
              return await this.loadResource(part ?? this.documentPart, id, "string");
-@@ -1371,7 +1385,12 @@
+@@ -1255,7 +1271,19 @@
+             this.attrs = {};
+         }
+     }
++    let vmlDepth = 0;
+     function parseVmlElement(elem, parser) {
++        if (vmlDepth >= 32)
++            return null;
++        vmlDepth++;
++        try {
++            return parseVmlElementAt(elem, parser);
++        }
++        finally {
++            vmlDepth--;
++        }
++    }
++    function parseVmlElementAt(elem, parser) {
+         var result = new VmlElement();
+         switch (elem.localName) {
+             case "rect":
+@@ -1371,7 +1399,12 @@
          borderColor: "black",
          highlight: "transparent"
      };
@@ -168,7 +203,7 @@ index d8e0043..b78c8e0 100644
      const mmlTagMap = {
          "oMath": DomType.MmlMath,
          "oMathPara": DomType.MmlMathParagraph,
-@@ -1661,7 +1680,7 @@
+@@ -1661,7 +1694,7 @@
          }
          parseNumberingFile(node) {
              var result = [];
@@ -177,7 +212,7 @@ index d8e0043..b78c8e0 100644
              var bullets = [];
              for (const n of globalXmlParser.elements(node)) {
                  switch (n.localName) {
-@@ -1673,28 +1692,31 @@
+@@ -1673,28 +1706,31 @@
                          bullets.push(this.parseNumberingPicBullet(n));
                          break;
                      case "num":
@@ -215,7 +250,7 @@ index d8e0043..b78c8e0 100644
              for (const n of globalXmlParser.elements(node)) {
                  switch (n.localName) {
                      case "lvl":
-@@ -1707,7 +1729,7 @@
+@@ -1707,7 +1743,7 @@
          parseNumberingLevel(id, node, bullets) {
              var result = {
                  id: id,
@@ -224,7 +259,7 @@ index d8e0043..b78c8e0 100644
                  start: 1,
                  pStyleName: undefined,
                  pStyle: {},
-@@ -1717,7 +1739,7 @@
+@@ -1717,7 +1753,7 @@
              for (const n of globalXmlParser.elements(node)) {
                  switch (n.localName) {
                      case "start":
@@ -233,7 +268,7 @@ index d8e0043..b78c8e0 100644
                          break;
                      case "pPr":
                          this.parseDefaultProperties(n, result.pStyle);
-@@ -1726,8 +1748,8 @@
+@@ -1726,8 +1762,8 @@
                          this.parseDefaultProperties(n, result.rStyle);
                          break;
                      case "lvlPicBulletId":
@@ -244,7 +279,7 @@ index d8e0043..b78c8e0 100644
                          break;
                      case "lvlText":
                          result.levelText = globalXmlParser.attr(n, "val");
-@@ -1752,12 +1774,14 @@
+@@ -1752,12 +1788,14 @@
          parseInserted(node, parentParser) {
              return {
                  type: DomType.Inserted,
@@ -259,7 +294,7 @@ index d8e0043..b78c8e0 100644
                  children: parentParser(node)?.children ?? []
              };
          }
-@@ -1870,6 +1894,8 @@
+@@ -1870,6 +1908,8 @@
              var result = { type: DomType.Run, parent: parent, children: [] };
              for (let c of globalXmlParser.elements(node)) {
                  c = this.checkAlternateContent(c);
@@ -268,7 +303,7 @@ index d8e0043..b78c8e0 100644
                  switch (c.localName) {
                      case "t":
                          result.children.push({
-@@ -2122,12 +2148,109 @@
+@@ -2122,13 +2162,110 @@
          parseGraphic(elem) {
              var graphicData = globalXmlParser.element(elem, "graphicData");
              for (let n of globalXmlParser.elements(graphicData)) {
@@ -280,7 +315,7 @@ index d8e0043..b78c8e0 100644
 +                if (result) return result;
              }
              return null;
-+        }
+         }
 +        groupTransform(group) {
 +            var grpSpPr = globalXmlParser.element(group, "grpSpPr");
 +            var xfrm = grpSpPr && globalXmlParser.element(grpSpPr, "xfrm");
@@ -379,10 +414,11 @@ index d8e0043..b78c8e0 100644
 +                result.children = this.parseBodyElements(txbxContent);
 +            }
 +            return result;
-         }
++        }
          parsePicture(elem) {
              var result = { type: DomType.Image, src: "", cssStyle: {} };
-@@ -2526,7 +2649,7 @@
+             var blipFill = globalXmlParser.element(elem, "blipFill");
+@@ -2526,7 +2663,7 @@
              var ascii = globalXmlParser.attr(node, "ascii");
              var asciiTheme = values.themeValue(node, "asciiTheme");
              var eastAsia = globalXmlParser.attr(node, "eastAsia");
@@ -391,7 +427,7 @@ index d8e0043..b78c8e0 100644
              if (fonts.length > 0)
                  style["font-family"] = [...new Set(fonts)].join(', ');
          }
-@@ -2630,16 +2753,16 @@
+@@ -2630,16 +2767,16 @@
                  else if (knownColors.includes(v)) {
                      return v;
                  }
@@ -411,7 +447,7 @@ index d8e0043..b78c8e0 100644
          }
          static valueOfSize(c, attr) {
              var type = LengthUsage.Dxa;
-@@ -2802,7 +2925,7 @@
+@@ -2802,7 +2939,7 @@
              return;
          let width = 1;
          if (tab.style == "right" || tab.style == "center") {
@@ -420,7 +456,7 @@ index d8e0043..b78c8e0 100644
              const nextIdx = tabStops.indexOf(elem) + 1;
              const range = document.createRange();
              range.setStart(elem, 1);
-@@ -2866,8 +2989,8 @@
+@@ -2866,8 +3003,8 @@
          async render(document, bodyContainer, styleContainer = null, options) {
              this.document = document;
              this.options = options;
@@ -431,7 +467,7 @@ index d8e0043..b78c8e0 100644
              this.styleMap = null;
              this.tasks = [];
              if (this.options.renderComments && globalThis.Highlight) {
-@@ -2919,22 +3042,26 @@
+@@ -2919,22 +3056,26 @@
          }
          renderTheme(themePart, styleContainer) {
              const variables = {};
@@ -456,19 +492,17 @@ index d8e0043..b78c8e0 100644
              if (colorScheme) {
                  for (let [k, v] of Object.entries(colorScheme.colors)) {
 -                    variables[`--docx-${k}-color`] = `#${v}`;
--                }
--            }
--            const cssText = this.styleToString(`.${this.className}`, variables);
 +                    // DrawingML srgbClr/lastClr are exactly six hexadecimal digits.
 +                    if (/^[a-z][a-z0-9]*$/i.test(k) && typeof v === "string" && /^[0-9a-f]{6}$/i.test(v))
 +                        variables["--docx-" + k + "-color"] = "#" + v;
-+                }
-+            }
+                 }
+             }
+-            const cssText = this.styleToString(`.${this.className}`, variables);
 +            const cssText = this.styleToString("." + CSS.escape(this.className), variables);
              styleContainer.appendChild(this.createStyleElement(cssText));
          }
          renderFontTable(fontsPart, styleContainer) {
-@@ -2943,7 +3070,7 @@
+@@ -2943,7 +3084,7 @@
                      this.tasks.push(this.document.loadFont(ref.id, ref.key).then(fontData => {
                          const cssValues = {
                              'font-family': encloseFontFamily(f.name),
@@ -477,7 +511,7 @@ index d8e0043..b78c8e0 100644
                          };
                          if (ref.type == "bold" || ref.type == "boldItalic") {
                              cssValues['font-weight'] = 'bold';
-@@ -3134,6 +3261,12 @@
+@@ -3134,6 +3275,12 @@
                  || prev.pageSize?.width != next.pageSize?.width
                  || prev.pageSize?.height != next.pageSize?.height;
          }
@@ -490,7 +524,7 @@ index d8e0043..b78c8e0 100644
          splitBySection(elements, defaultProps) {
              var current = { sectProps: null, elements: [], pageBreak: false };
              var result = [current];
-@@ -3159,6 +3292,15 @@
+@@ -3159,6 +3306,15 @@
                              return rBreakIndex != -1;
                          });
                      }
@@ -506,7 +540,7 @@ index d8e0043..b78c8e0 100644
                      if (sectProps || pBreakIndex != -1) {
                          current.sectProps = sectProps;
                          current.pageBreak = pBreakIndex != -1;
-@@ -3170,8 +3312,9 @@
+@@ -3170,8 +3326,9 @@
                          let splitRun = rBreakIndex < breakRun.children.length - 1;
                          if (pBreakIndex < p.children.length - 1 || splitRun) {
                              var children = elem.children;
@@ -517,7 +551,7 @@ index d8e0043..b78c8e0 100644
                              current.elements.push(newParagraph);
                              if (splitRun) {
                                  let runChildren = breakRun.children;
-@@ -3194,13 +3337,20 @@
+@@ -3194,13 +3351,20 @@
              }
              return result;
          }
@@ -540,7 +574,7 @@ index d8e0043..b78c8e0 100644
                      result.push(current = []);
                  prev = s.sectProps;
              }
-@@ -3210,7 +3360,7 @@
+@@ -3210,7 +3374,7 @@
              return this.createElement("div", { className: `${this.className}-wrapper` }, children);
          }
          renderDefaultStyle() {
@@ -549,7 +583,7 @@ index d8e0043..b78c8e0 100644
              var wrapperStyle = `
  .${c}-wrapper { background: gray; padding: 30px; padding-bottom: 0px; display: flex; flex-flow: column; align-items: center; } 
  .${c}-wrapper>section.${c} { background: white; box-shadow: 0 0 10px rgba(0, 0, 0, 0.5); margin-bottom: 30px; }`;
-@@ -3243,25 +3393,28 @@
+@@ -3243,25 +3407,28 @@ section.${c}>footer { z-index: 1; }
              var styleText = "";
              var resetCounters = [];
              for (var num of numberings) {
@@ -583,7 +617,7 @@ index d8e0043..b78c8e0 100644
                              "counter-set": counterReset
                          });
                      }
-@@ -3303,11 +3456,11 @@
+@@ -3303,11 +3470,11 @@ section.${c}>footer { z-index: 1; }
                          console.warn(`Can't find linked style ${style.linked}`);
                  }
                  for (const subStyle of subStyles) {
@@ -597,7 +631,7 @@ index d8e0043..b78c8e0 100644
                      styleText += this.styleToString(selector, subStyle.values);
                  }
              }
-@@ -3457,7 +3610,17 @@
+@@ -3457,7 +3624,17 @@ section.${c}>footer { z-index: 1; }
              this.renderCommonProperties(result.style, elem);
              const numbering = elem.numbering ?? style?.paragraphProps?.numbering;
              if (numbering) {
@@ -616,7 +650,7 @@ index d8e0043..b78c8e0 100644
              }
              return result;
          }
-@@ -3517,6 +3680,7 @@
+@@ -3517,6 +3694,7 @@ section.${c}>footer { z-index: 1; }
                  return null;
              const frg = new DocumentFragment();
              const commentRefEl = this.createElement("span", { className: `${this.className}-comment-ref` }, ['💬']);
@@ -624,7 +658,7 @@ index d8e0043..b78c8e0 100644
              const commentsContainerEl = this.createElement("div", { className: `${this.className}-comment-popover` });
              this.renderCommentContent(comment, commentsContainerEl);
              frg.appendChild(this.createComment(`comment #${comment.id} by ${comment.author} on ${comment.date}`));
-@@ -3528,6 +3692,7 @@
+@@ -3528,6 +3706,7 @@ section.${c}>footer { z-index: 1; }
              if (!this.options.renderAltChunks)
                  return null;
              var result = this.createElement("iframe");
@@ -632,19 +666,19 @@ index d8e0043..b78c8e0 100644
              this.tasks.push(this.document.loadAltChunk(elem.id, this.currentPart).then(x => {
                  result.srcdoc = x;
              }));
-@@ -3579,18 +3744,25 @@
+@@ -3579,18 +3758,25 @@ section.${c}>footer { z-index: 1; }
          }
          renderInserted(elem) {
              if (this.options.renderChanges)
 -                return this.renderContainer(elem, "ins");
 +                return this.markRevision(this.renderContainer(elem, "ins"), elem);
              return this.renderElements(elem.children);
-+        }
+         }
 +        markRevision(element, elem) {
 +            if (elem.id != null)
 +                element.setAttribute("data-revision-id", elem.id);
 +            return element;
-         }
++        }
          renderDeleted(elem) {
              if (this.options.renderChanges)
 -                return this.renderContainer(elem, "del");
@@ -661,7 +695,7 @@ index d8e0043..b78c8e0 100644
              return span;
          }
          renderFootnoteReference(elem) {
-@@ -3703,7 +3875,9 @@
+@@ -3703,11 +3889,54 @@ section.${c}>footer { z-index: 1; }
              return result;
          }
          renderVmlPicture(elem) {
@@ -670,9 +704,55 @@ index d8e0043..b78c8e0 100644
 +            this.renderStyleValues(elem.cssStyle, result);
 +            return result;
          }
++        renderVmlStyle(element, cssText) {
++            if (!cssText)
++                return;
++            const parsed = this.htmlDocument.createElement("span").style;
++            parsed.cssText = cssText;
++            const lengths = new Set(["width", "height", "min-width", "min-height", "max-width", "max-height", "margin-top", "margin-right", "margin-bottom", "margin-left", "left", "top", "right", "bottom"]);
++            const safeLength = (value) => {
++                if (value === "auto" || value === "0")
++                    return true;
++                const m = /^(-?(?:\d+(?:\.\d+)?|\.\d+))(px|pt|pc|in|cm|mm|em|rem|%)$/i.exec(value);
++                if (!m)
++                    return false;
++                const n = Number(m[1]);
++                const u = m[2].toLowerCase();
++                const s = u === "px" ? 1 : u === "pt" ? 4 / 3 : u === "pc" ? 16 : u === "in" ? 96 : u === "cm" ? 96 / 2.54 : u === "mm" ? 96 / 25.4 : u === "%" ? 20 : 16;
++                return Number.isFinite(n) && Math.abs(n * s) <= 4096;
++            };
++            for (const prop of parsed) {
++                const value = parsed.getPropertyValue(prop).trim().toLowerCase();
++                if (!value || /[(){};<>]/.test(value))
++                    continue;
++                if (lengths.has(prop)) {
++                    if (safeLength(value))
++                        element.style.setProperty(prop, value);
++                }
++                else if (prop === "position" && (value === "static" || value === "relative" || value === "absolute"))
++                    element.style.setProperty(prop, value);
++                else if (prop === "display" && (value === "inline" || value === "inline-block" || value === "block" || value === "none"))
++                    element.style.setProperty(prop, value);
++                else if (prop === "visibility" && (value === "visible" || value === "hidden"))
++                    element.style.setProperty(prop, value);
++                else if (prop === "float" && (value === "left" || value === "right" || value === "none"))
++                    element.style.setProperty(prop, value);
++                else if (prop === "clear" && (value === "left" || value === "right" || value === "both" || value === "none"))
++                    element.style.setProperty(prop, value);
++                else if (prop === "opacity" && /^(?:\d+(?:\.\d+)?|\.\d+)$/.test(value) && Number(value) >= 0 && Number(value) <= 1)
++                    element.style.setProperty(prop, value);
++                else if (prop === "vertical-align" && (/^(?:baseline|sub|super|top|text-top|middle|bottom|text-bottom)$/.test(value) || safeLength(value)))
++                    element.style.setProperty(prop, value);
++            }
++        }
          renderVmlElement(elem) {
              var container = this.createSvgElement("svg");
-@@ -3841,35 +4015,53 @@
+-            container.setAttribute("style", elem.cssStyleText);
++            this.renderVmlStyle(container, elem.cssStyleText);
+             const result = this.renderVmlChildElement(elem);
+             if (elem.imageHref?.id) {
+                 this.tasks.push(this.document?.loadDocumentImage(elem.imageHref.id, this.currentPart)
+@@ -3841,35 +4070,53 @@ section.${c}>footer { z-index: 1; }
              return styleName && this.styleMap?.[styleName];
          }
          numberingClass(id, lvl) {
@@ -695,13 +775,12 @@ index d8e0043..b78c8e0 100644
 -                if (key.startsWith('$'))
 -                    continue;
 -                result += `  ${key}: ${values[key]};\r\n`;
--            }
++                if (!key.startsWith('$') && values[key] != null)
++                    declarations.setProperty(key, String(values[key]));
+             }
 -            if (cssText)
 -                result += cssText;
 -            return result + "}\r\n";
-+                if (!key.startsWith('$') && values[key] != null)
-+                    declarations.setProperty(key, String(values[key]));
-+            }
 +            if (cssText) {
 +                // VML picture bullets carry a declaration list, not a stylesheet.
 +                const extra = this.htmlDocument.createElement("span").style;
@@ -745,7 +824,7 @@ index d8e0043..b78c8e0 100644
          }
          numFormatToCssValue(format) {
              var mapping = {
-@@ -3908,7 +4100,8 @@
+@@ -3908,7 +4155,8 @@ section.${c}>footer { z-index: 1; }
                  taiwaneseCountingThousand: "cjk-ideographic",
                  taiwaneseDigital: "cjk-decimal",
              };
@@ -755,7 +834,7 @@ index d8e0043..b78c8e0 100644
          }
          refreshTabStops() {
              if (!this.options.experimental)
-@@ -3933,7 +4126,7 @@
+@@ -3933,7 +4181,7 @@ section.${c}>footer { z-index: 1; }
              return this.createElementNS(ns.svg, tagName, props, children);
          }
          createStyleElement(cssText) {
@@ -765,10 +844,10 @@ index d8e0043..b78c8e0 100644
          createComment(text) {
              return this.htmlDocument.createComment(text);
 diff --git a/node_modules/docx-preview/dist/docx-preview.mjs b/node_modules/docx-preview/dist/docx-preview.mjs
-index 2691670..e4a3c2f 100644
+index 2691670..02da862 100644
 --- a/node_modules/docx-preview/dist/docx-preview.mjs
 +++ b/node_modules/docx-preview/dist/docx-preview.mjs
-@@ -39,10 +39,16 @@
+@@ -39,10 +39,16 @@ function parseRelationships(root, xml) {
  }
  
  function escapeClassName(className) {
@@ -787,7 +866,25 @@ index 2691670..e4a3c2f 100644
  }
  function splitPath(path) {
      let si = path.lastIndexOf('/') + 1;
-@@ -114,10 +120,14 @@
+@@ -64,7 +70,7 @@ function keyBy(array, by) {
+     return array.reduce((a, x) => {
+         a[by(x)] = x;
+         return a;
+-    }, {});
++    }, Object.create(null));
+ }
+ function blobToBase64(blob) {
+     return new Promise((resolve, reject) => {
+@@ -86,6 +92,8 @@ function mergeDeep(target, ...sources) {
+     const source = sources.shift();
+     if (isObject(target) && isObject(source)) {
+         for (const key in source) {
++            if (key === "__proto__" || key === "constructor" || key === "prototype")
++                continue;
+             if (isObject(source[key])) {
+                 const val = target[key] ?? (target[key] = {});
+                 mergeDeep(val, source[key]);
+@@ -114,10 +122,14 @@ const LengthUsage = {
      Point: { mul: 1, unit: "pt" },
      Percent: { mul: 0.02, unit: "%" }};
  function convertLength(val, usage = LengthUsage.Dxa) {
@@ -804,7 +901,7 @@ index 2691670..e4a3c2f 100644
      if (usage.min && usage.max)
          num = clamp(num, usage.min, usage.max);
      return `${num.toFixed(2)}${usage.unit}`;
-@@ -535,18 +545,18 @@
+@@ -535,18 +547,18 @@ function parseTabs(elem, xml) {
      }));
  }
  function parseNumbering$1(elem, xml) {
@@ -818,19 +915,16 @@ index 2691670..e4a3c2f 100644
                  break;
              case "ilvl":
 -                result.level = xml.intAttr(e, "val");
--                break;
--        }
--    }
--    return result;
 +                result.level = parseDecimal(xml.attr(e, "val"), 0, 8);
-+                break;
-+        }
-+    }
+                 break;
+         }
+     }
+-    return result;
 +    return result.id != null && result.level != null ? result : null;
  }
  
  function parseNumberingPart(elem, xml) {
-@@ -572,13 +582,13 @@
+@@ -572,13 +584,13 @@ function parseNumberingPart(elem, xml) {
  }
  function parseNumbering(elem, xml) {
      let result = {
@@ -846,7 +940,7 @@ index 2691670..e4a3c2f 100644
                  break;
              case "lvlOverride":
                  result.overrides.push(parseNumberingLevelOverrride(e, xml));
-@@ -589,7 +599,7 @@
+@@ -589,7 +601,7 @@ function parseNumbering(elem, xml) {
  }
  function parseAbstractNumbering(elem, xml) {
      let result = {
@@ -855,7 +949,7 @@ index 2691670..e4a3c2f 100644
          levels: []
      };
      for (let e of xml.elements(elem)) {
-@@ -615,15 +625,15 @@
+@@ -615,15 +627,15 @@ function parseAbstractNumbering(elem, xml) {
  }
  function parseNumberingLevel(elem, xml) {
      let result = {
@@ -874,7 +968,7 @@ index 2691670..e4a3c2f 100644
                  break;
              case "numFmt":
                  result.format = xml.attr(e, "val");
-@@ -635,7 +645,7 @@
+@@ -635,7 +647,7 @@ function parseNumberingLevel(elem, xml) {
                  result.justification = xml.attr(e, "val");
                  break;
              case "lvlPicBulletId":
@@ -883,7 +977,7 @@ index 2691670..e4a3c2f 100644
                  break;
              case "pStyle":
                  result.paragraphStyle = xml.attr(e, "val");
-@@ -652,12 +662,12 @@
+@@ -652,12 +664,12 @@ function parseNumberingLevel(elem, xml) {
  }
  function parseNumberingLevelOverrride(elem, xml) {
      let result = {
@@ -898,7 +992,7 @@ index 2691670..e4a3c2f 100644
                  break;
              case "lvl":
                  result.numberingLevel = parseNumberingLevel(e, xml);
-@@ -671,7 +681,7 @@
+@@ -671,7 +683,7 @@ function parseNumberingBulletPicture(elem, xml) {
      var shape = pict && xml.element(pict, "shape");
      var imagedata = shape && xml.element(shape, "imagedata");
      return imagedata ? {
@@ -907,7 +1001,7 @@ index 2691670..e4a3c2f 100644
          referenceId: xml.attr(imagedata, "id"),
          style: xml.attr(shape, "style")
      } : null;
-@@ -1189,7 +1199,11 @@
+@@ -1189,7 +1201,11 @@ class WordDocument {
      }
      async loadFont(id, key) {
          const x = await this.loadResource(this.fontTablePart, id, "uint8array");
@@ -920,7 +1014,27 @@ index 2691670..e4a3c2f 100644
      }
      async loadAltChunk(id, part) {
          return await this.loadResource(part ?? this.documentPart, id, "string");
-@@ -1367,7 +1381,12 @@
+@@ -1251,7 +1267,19 @@ class VmlElement extends OpenXmlElementBase {
+         this.attrs = {};
+     }
+ }
++let vmlDepth = 0;
+ function parseVmlElement(elem, parser) {
++    if (vmlDepth >= 32)
++        return null;
++    vmlDepth++;
++    try {
++        return parseVmlElementAt(elem, parser);
++    }
++    finally {
++        vmlDepth--;
++    }
++}
++function parseVmlElementAt(elem, parser) {
+     var result = new VmlElement();
+     switch (elem.localName) {
+         case "rect":
+@@ -1367,7 +1395,12 @@ var autos = {
      borderColor: "black",
      highlight: "transparent"
  };
@@ -934,7 +1048,7 @@ index 2691670..e4a3c2f 100644
  const mmlTagMap = {
      "oMath": DomType.MmlMath,
      "oMathPara": DomType.MmlMathParagraph,
-@@ -1657,7 +1676,7 @@
+@@ -1657,7 +1690,7 @@ class DocumentParser {
      }
      parseNumberingFile(node) {
          var result = [];
@@ -943,7 +1057,7 @@ index 2691670..e4a3c2f 100644
          var bullets = [];
          for (const n of globalXmlParser.elements(node)) {
              switch (n.localName) {
-@@ -1669,28 +1688,31 @@
+@@ -1669,28 +1702,31 @@ class DocumentParser {
                      bullets.push(this.parseNumberingPicBullet(n));
                      break;
                  case "num":
@@ -981,7 +1095,7 @@ index 2691670..e4a3c2f 100644
          for (const n of globalXmlParser.elements(node)) {
              switch (n.localName) {
                  case "lvl":
-@@ -1703,7 +1725,7 @@
+@@ -1703,7 +1739,7 @@ class DocumentParser {
      parseNumberingLevel(id, node, bullets) {
          var result = {
              id: id,
@@ -990,7 +1104,7 @@ index 2691670..e4a3c2f 100644
              start: 1,
              pStyleName: undefined,
              pStyle: {},
-@@ -1713,7 +1735,7 @@
+@@ -1713,7 +1749,7 @@ class DocumentParser {
          for (const n of globalXmlParser.elements(node)) {
              switch (n.localName) {
                  case "start":
@@ -999,7 +1113,7 @@ index 2691670..e4a3c2f 100644
                      break;
                  case "pPr":
                      this.parseDefaultProperties(n, result.pStyle);
-@@ -1722,8 +1744,8 @@
+@@ -1722,8 +1758,8 @@ class DocumentParser {
                      this.parseDefaultProperties(n, result.rStyle);
                      break;
                  case "lvlPicBulletId":
@@ -1010,7 +1124,7 @@ index 2691670..e4a3c2f 100644
                      break;
                  case "lvlText":
                      result.levelText = globalXmlParser.attr(n, "val");
-@@ -1748,12 +1770,14 @@
+@@ -1748,12 +1784,14 @@ class DocumentParser {
      parseInserted(node, parentParser) {
          return {
              type: DomType.Inserted,
@@ -1025,7 +1139,7 @@ index 2691670..e4a3c2f 100644
              children: parentParser(node)?.children ?? []
          };
      }
-@@ -1866,6 +1890,8 @@
+@@ -1866,6 +1904,8 @@ class DocumentParser {
          var result = { type: DomType.Run, parent: parent, children: [] };
          for (let c of globalXmlParser.elements(node)) {
              c = this.checkAlternateContent(c);
@@ -1034,7 +1148,7 @@ index 2691670..e4a3c2f 100644
              switch (c.localName) {
                  case "t":
                      result.children.push({
-@@ -2116,14 +2142,111 @@
+@@ -2116,15 +2156,112 @@ class DocumentParser {
          return result;
      }
      parseGraphic(elem) {
@@ -1126,7 +1240,7 @@ index 2691670..e4a3c2f 100644
 +                };
          }
          return null;
-+    }
+     }
 +    parseWsp(elem) {
 +        var txbx = globalXmlParser.element(elem, "txbx");
 +        var txbxContent = txbx && globalXmlParser.element(txbx, "txbxContent");
@@ -1149,10 +1263,11 @@ index 2691670..e4a3c2f 100644
 +            result.children = this.parseBodyElements(txbxContent);
 +        }
 +        return result;
-     }
++    }
      parsePicture(elem) {
          var result = { type: DomType.Image, src: "", cssStyle: {} };
-@@ -2522,7 +2645,7 @@
+         var blipFill = globalXmlParser.element(elem, "blipFill");
+@@ -2522,7 +2659,7 @@ class DocumentParser {
          var ascii = globalXmlParser.attr(node, "ascii");
          var asciiTheme = values.themeValue(node, "asciiTheme");
          var eastAsia = globalXmlParser.attr(node, "eastAsia");
@@ -1161,7 +1276,7 @@ index 2691670..e4a3c2f 100644
          if (fonts.length > 0)
              style["font-family"] = [...new Set(fonts)].join(', ');
      }
-@@ -2626,16 +2749,16 @@
+@@ -2626,16 +2763,16 @@ class xmlUtil {
              else if (knownColors.includes(v)) {
                  return v;
              }
@@ -1181,7 +1296,7 @@ index 2691670..e4a3c2f 100644
      }
      static valueOfSize(c, attr) {
          var type = LengthUsage.Dxa;
-@@ -2798,7 +2921,7 @@
+@@ -2798,7 +2935,7 @@ function updateTabStop(elem, tabs, defaultTabSize, pixelToPoint = 72 / 96) {
          return;
      let width = 1;
      if (tab.style == "right" || tab.style == "center") {
@@ -1190,7 +1305,7 @@ index 2691670..e4a3c2f 100644
          const nextIdx = tabStops.indexOf(elem) + 1;
          const range = document.createRange();
          range.setStart(elem, 1);
-@@ -2862,8 +2985,8 @@
+@@ -2862,8 +2999,8 @@ class HtmlRenderer {
      async render(document, bodyContainer, styleContainer = null, options) {
          this.document = document;
          this.options = options;
@@ -1201,7 +1316,7 @@ index 2691670..e4a3c2f 100644
          this.styleMap = null;
          this.tasks = [];
          if (this.options.renderComments && globalThis.Highlight) {
-@@ -2915,22 +3038,26 @@
+@@ -2915,22 +3052,26 @@ class HtmlRenderer {
      }
      renderTheme(themePart, styleContainer) {
          const variables = {};
@@ -1226,19 +1341,17 @@ index 2691670..e4a3c2f 100644
          if (colorScheme) {
              for (let [k, v] of Object.entries(colorScheme.colors)) {
 -                variables[`--docx-${k}-color`] = `#${v}`;
--            }
--        }
--        const cssText = this.styleToString(`.${this.className}`, variables);
 +                // DrawingML srgbClr/lastClr are exactly six hexadecimal digits.
 +                if (/^[a-z][a-z0-9]*$/i.test(k) && typeof v === "string" && /^[0-9a-f]{6}$/i.test(v))
 +                    variables["--docx-" + k + "-color"] = "#" + v;
-+            }
-+        }
+             }
+         }
+-        const cssText = this.styleToString(`.${this.className}`, variables);
 +        const cssText = this.styleToString("." + CSS.escape(this.className), variables);
          styleContainer.appendChild(this.createStyleElement(cssText));
      }
      renderFontTable(fontsPart, styleContainer) {
-@@ -2939,7 +3066,7 @@
+@@ -2939,7 +3080,7 @@ class HtmlRenderer {
                  this.tasks.push(this.document.loadFont(ref.id, ref.key).then(fontData => {
                      const cssValues = {
                          'font-family': encloseFontFamily(f.name),
@@ -1247,7 +1360,7 @@ index 2691670..e4a3c2f 100644
                      };
                      if (ref.type == "bold" || ref.type == "boldItalic") {
                          cssValues['font-weight'] = 'bold';
-@@ -3130,6 +3257,12 @@
+@@ -3130,6 +3271,12 @@ class HtmlRenderer {
              || prev.pageSize?.width != next.pageSize?.width
              || prev.pageSize?.height != next.pageSize?.height;
      }
@@ -1260,7 +1373,7 @@ index 2691670..e4a3c2f 100644
      splitBySection(elements, defaultProps) {
          var current = { sectProps: null, elements: [], pageBreak: false };
          var result = [current];
-@@ -3155,6 +3288,15 @@
+@@ -3155,6 +3302,15 @@ class HtmlRenderer {
                          return rBreakIndex != -1;
                      });
                  }
@@ -1276,7 +1389,7 @@ index 2691670..e4a3c2f 100644
                  if (sectProps || pBreakIndex != -1) {
                      current.sectProps = sectProps;
                      current.pageBreak = pBreakIndex != -1;
-@@ -3166,8 +3308,9 @@
+@@ -3166,8 +3322,9 @@ class HtmlRenderer {
                      let splitRun = rBreakIndex < breakRun.children.length - 1;
                      if (pBreakIndex < p.children.length - 1 || splitRun) {
                          var children = elem.children;
@@ -1287,7 +1400,7 @@ index 2691670..e4a3c2f 100644
                          current.elements.push(newParagraph);
                          if (splitRun) {
                              let runChildren = breakRun.children;
-@@ -3190,13 +3333,20 @@
+@@ -3190,13 +3347,20 @@ class HtmlRenderer {
          }
          return result;
      }
@@ -1310,7 +1423,7 @@ index 2691670..e4a3c2f 100644
                  result.push(current = []);
              prev = s.sectProps;
          }
-@@ -3206,7 +3356,7 @@
+@@ -3206,7 +3370,7 @@ class HtmlRenderer {
          return this.createElement("div", { className: `${this.className}-wrapper` }, children);
      }
      renderDefaultStyle() {
@@ -1319,7 +1432,7 @@ index 2691670..e4a3c2f 100644
          var wrapperStyle = `
  .${c}-wrapper { background: gray; padding: 30px; padding-bottom: 0px; display: flex; flex-flow: column; align-items: center; } 
  .${c}-wrapper>section.${c} { background: white; box-shadow: 0 0 10px rgba(0, 0, 0, 0.5); margin-bottom: 30px; }`;
-@@ -3239,25 +3389,28 @@
+@@ -3239,25 +3403,28 @@ section.${c}>footer { z-index: 1; }
          var styleText = "";
          var resetCounters = [];
          for (var num of numberings) {
@@ -1353,7 +1466,7 @@ index 2691670..e4a3c2f 100644
                          "counter-set": counterReset
                      });
                  }
-@@ -3299,11 +3452,11 @@
+@@ -3299,11 +3466,11 @@ section.${c}>footer { z-index: 1; }
                      console.warn(`Can't find linked style ${style.linked}`);
              }
              for (const subStyle of subStyles) {
@@ -1367,7 +1480,7 @@ index 2691670..e4a3c2f 100644
                  styleText += this.styleToString(selector, subStyle.values);
              }
          }
-@@ -3453,7 +3606,17 @@
+@@ -3453,7 +3620,17 @@ section.${c}>footer { z-index: 1; }
          this.renderCommonProperties(result.style, elem);
          const numbering = elem.numbering ?? style?.paragraphProps?.numbering;
          if (numbering) {
@@ -1386,7 +1499,7 @@ index 2691670..e4a3c2f 100644
          }
          return result;
      }
-@@ -3513,6 +3676,7 @@
+@@ -3513,6 +3690,7 @@ section.${c}>footer { z-index: 1; }
              return null;
          const frg = new DocumentFragment();
          const commentRefEl = this.createElement("span", { className: `${this.className}-comment-ref` }, ['💬']);
@@ -1394,7 +1507,7 @@ index 2691670..e4a3c2f 100644
          const commentsContainerEl = this.createElement("div", { className: `${this.className}-comment-popover` });
          this.renderCommentContent(comment, commentsContainerEl);
          frg.appendChild(this.createComment(`comment #${comment.id} by ${comment.author} on ${comment.date}`));
-@@ -3524,6 +3688,7 @@
+@@ -3524,6 +3702,7 @@ section.${c}>footer { z-index: 1; }
          if (!this.options.renderAltChunks)
              return null;
          var result = this.createElement("iframe");
@@ -1402,19 +1515,19 @@ index 2691670..e4a3c2f 100644
          this.tasks.push(this.document.loadAltChunk(elem.id, this.currentPart).then(x => {
              result.srcdoc = x;
          }));
-@@ -3575,18 +3740,25 @@
+@@ -3575,18 +3754,25 @@ section.${c}>footer { z-index: 1; }
      }
      renderInserted(elem) {
          if (this.options.renderChanges)
 -            return this.renderContainer(elem, "ins");
 +            return this.markRevision(this.renderContainer(elem, "ins"), elem);
          return this.renderElements(elem.children);
-+    }
+     }
 +    markRevision(element, elem) {
 +        if (elem.id != null)
 +            element.setAttribute("data-revision-id", elem.id);
 +        return element;
-     }
++    }
      renderDeleted(elem) {
          if (this.options.renderChanges)
 -            return this.renderContainer(elem, "del");
@@ -1431,7 +1544,7 @@ index 2691670..e4a3c2f 100644
          return span;
      }
      renderFootnoteReference(elem) {
-@@ -3699,8 +3871,10 @@
+@@ -3699,11 +3885,54 @@ section.${c}>footer { z-index: 1; }
          return result;
      }
      renderVmlPicture(elem) {
@@ -1441,10 +1554,55 @@ index 2691670..e4a3c2f 100644
 +    this.renderStyleValues(elem.cssStyle, result);
 +    return result;
 +}
++    renderVmlStyle(element, cssText) {
++        if (!cssText)
++            return;
++        const parsed = this.htmlDocument.createElement("span").style;
++        parsed.cssText = cssText;
++        const lengths = new Set(["width", "height", "min-width", "min-height", "max-width", "max-height", "margin-top", "margin-right", "margin-bottom", "margin-left", "left", "top", "right", "bottom"]);
++        const safeLength = (value) => {
++            if (value === "auto" || value === "0")
++                return true;
++            const m = /^(-?(?:\d+(?:\.\d+)?|\.\d+))(px|pt|pc|in|cm|mm|em|rem|%)$/i.exec(value);
++            if (!m)
++                return false;
++            const n = Number(m[1]);
++            const u = m[2].toLowerCase();
++            const s = u === "px" ? 1 : u === "pt" ? 4 / 3 : u === "pc" ? 16 : u === "in" ? 96 : u === "cm" ? 96 / 2.54 : u === "mm" ? 96 / 25.4 : u === "%" ? 20 : 16;
++            return Number.isFinite(n) && Math.abs(n * s) <= 4096;
++        };
++        for (const prop of parsed) {
++            const value = parsed.getPropertyValue(prop).trim().toLowerCase();
++            if (!value || /[(){};<>]/.test(value))
++                continue;
++            if (lengths.has(prop)) {
++                if (safeLength(value))
++                    element.style.setProperty(prop, value);
++            }
++            else if (prop === "position" && (value === "static" || value === "relative" || value === "absolute"))
++                element.style.setProperty(prop, value);
++            else if (prop === "display" && (value === "inline" || value === "inline-block" || value === "block" || value === "none"))
++                element.style.setProperty(prop, value);
++            else if (prop === "visibility" && (value === "visible" || value === "hidden"))
++                element.style.setProperty(prop, value);
++            else if (prop === "float" && (value === "left" || value === "right" || value === "none"))
++                element.style.setProperty(prop, value);
++            else if (prop === "clear" && (value === "left" || value === "right" || value === "both" || value === "none"))
++                element.style.setProperty(prop, value);
++            else if (prop === "opacity" && /^(?:\d+(?:\.\d+)?|\.\d+)$/.test(value) && Number(value) >= 0 && Number(value) <= 1)
++                element.style.setProperty(prop, value);
++            else if (prop === "vertical-align" && (/^(?:baseline|sub|super|top|text-top|middle|bottom|text-bottom)$/.test(value) || safeLength(value)))
++                element.style.setProperty(prop, value);
++        }
++    }
      renderVmlElement(elem) {
          var container = this.createSvgElement("svg");
-         container.setAttribute("style", elem.cssStyleText);
-@@ -3837,35 +4011,53 @@
+-        container.setAttribute("style", elem.cssStyleText);
++        this.renderVmlStyle(container, elem.cssStyleText);
+         const result = this.renderVmlChildElement(elem);
+         if (elem.imageHref?.id) {
+             this.tasks.push(this.document?.loadDocumentImage(elem.imageHref.id, this.currentPart)
+@@ -3837,35 +4066,53 @@ section.${c}>footer { z-index: 1; }
          return styleName && this.styleMap?.[styleName];
      }
      numberingClass(id, lvl) {
@@ -1467,13 +1625,12 @@ index 2691670..e4a3c2f 100644
 -            if (key.startsWith('$'))
 -                continue;
 -            result += `  ${key}: ${values[key]};\r\n`;
--        }
++            if (!key.startsWith('$') && values[key] != null)
++                declarations.setProperty(key, String(values[key]));
+         }
 -        if (cssText)
 -            result += cssText;
 -        return result + "}\r\n";
-+            if (!key.startsWith('$') && values[key] != null)
-+                declarations.setProperty(key, String(values[key]));
-+        }
 +        if (cssText) {
 +            // VML picture bullets carry a declaration list, not a stylesheet.
 +            const extra = this.htmlDocument.createElement("span").style;
@@ -1517,7 +1674,7 @@ index 2691670..e4a3c2f 100644
      }
      numFormatToCssValue(format) {
          var mapping = {
-@@ -3904,7 +4096,8 @@
+@@ -3904,7 +4151,8 @@ section.${c}>footer { z-index: 1; }
              taiwaneseCountingThousand: "cjk-ideographic",
              taiwaneseDigital: "cjk-decimal",
          };
@@ -1527,7 +1684,7 @@ index 2691670..e4a3c2f 100644
      }
      refreshTabStops() {
          if (!this.options.experimental)
-@@ -3929,7 +4122,7 @@
+@@ -3929,7 +4177,7 @@ section.${c}>footer { z-index: 1; }
          return this.createElementNS(ns.svg, tagName, props, children);
      }
      createStyleElement(cssText) {

@@ -1,8 +1,31 @@
-import JSZip from 'jszip';
-import { decodeEntities } from './htmlToText';
+import { DOMParser } from '@xmldom/xmldom';
+import type {
+  DocumentComment,
+  DocumentRevision,
+  DocumentStructure,
+  HeadingStyle,
+} from '../../shared/documentTypes';
+import { decodeEntities } from './xmlEntities';
 import { xmlToLines } from './searchText';
-import { loadAndValidateZip } from '../docxLoader';
-import { readHiddenStyleInfo, removeHiddenRuns, scanXmlTags, xmlAttribute } from './xmlScanner';
+import { DocxPackage, isXmlPartName, loadDocxPackage } from '../docxLoader';
+import type { ZipValidationOptions } from '../docxLoader';
+import { readHiddenStyleInfo, removeHiddenRuns } from './hiddenText';
+import type { HiddenStyleInfo } from './hiddenText';
+import {
+  propagateXmlnsToTopLevelElements,
+  resolveAlternateContent,
+  parseOnOff,
+  scanCurrentXmlTags,
+  W14_NAMESPACE,
+  W15_NAMESPACE,
+} from './xmlScanner';
+
+export type {
+  DocumentComment,
+  DocumentRevision,
+  DocumentStructure,
+  HeadingStyle,
+} from '../../shared/documentTypes';
 
 /**
  * The structure a document declares about itself: which paragraphs are
@@ -15,59 +38,33 @@ import { readHiddenStyleInfo, removeHiddenRuns, scanXmlTags, xmlAttribute } from
  * states, so it is right in either mode and in any language.
  */
 
-export interface HeadingStyle {
-  /** The style id, which is what docx-preview turns into a class name. */
-  readonly styleId: string;
-  readonly name: string;
-  /** 1 to 9, as a reader would number them. */
-  readonly level: number;
-}
-
-export interface DocumentComment {
-  readonly id: string;
-  readonly author: string;
-  readonly initials?: string;
-  readonly date?: string;
-  readonly text: string;
-  /** Marked done in Word. Only documents that record it say so. */
-  readonly resolved?: boolean;
-  /** The comment this one replies to, where the document records a thread. */
-  readonly replyTo?: string;
-}
-
-export interface DocumentRevision {
-  readonly type: 'insertion' | 'deletion';
-  /** The revision's `w:id`, which the rendered page carries too. */
-  readonly id?: string;
-  readonly author: string;
-  readonly date?: string;
-  readonly text: string;
-}
-
-export interface DocumentStructure {
-  readonly headingStyles: HeadingStyle[];
-  readonly comments: DocumentComment[];
-  /** Comment ids in the order they are anchored in the body. */
-  readonly commentOrder: string[];
-  readonly revisions: DocumentRevision[];
-}
-
-export async function readDocumentStructure(data: Uint8Array | JSZip): Promise<DocumentStructure> {
-  const zip = data instanceof JSZip ? data : await loadAndValidateZip(data);
-  const [styles, body, comments, extended] = await Promise.all([
-    readPart(zip, 'word/styles.xml'),
-    readPart(zip, 'word/document.xml'),
-    readPart(zip, 'word/comments.xml'),
-    readPart(zip, 'word/commentsExtended.xml'),
+/**
+ * Reads a package's headings, comments and revisions. Given bytes, it opens
+ * them itself and inflates only the markup; given a package, it shares that
+ * package's validation and decoded parts with its other readers.
+ */
+export async function readDocumentStructure(
+  data: Uint8Array | DocxPackage,
+  zipOptions?: ZipValidationOptions,
+): Promise<DocumentStructure> {
+  const docx = data instanceof DocxPackage
+    ? data
+    : await loadDocxPackage(data, { ...zipOptions, entryFilter: isXmlPartName });
+  const parts = await docx.parts();
+  const [styles, body, commentsParts, extended] = await Promise.all([
+    readPart(docx, parts.styles),
+    readPart(docx, parts.mainDocument),
+    Promise.all(parts.comments.map((name) => readPart(docx, name))),
+    readPart(docx, parts.commentsExtended),
   ]);
   const hiddenStyles = readHiddenStyleInfo(styles);
-  const visibleBody = removeHiddenRuns(body, hiddenStyles);
+  const visibleBody = removeHiddenRuns(resolveAlternateContent(body), hiddenStyles);
 
   return {
     headingStyles: readHeadingStyles(styles),
-    comments: readComments(comments, extended, hiddenStyles),
-    commentOrder: readCommentOrder(visibleBody),
-    revisions: readRevisions(visibleBody),
+    comments: readCommentsFromVisibleBody(commentsParts, extended, hiddenStyles, visibleBody),
+    commentOrder: readCommentOrderFromVisibleBody(visibleBody),
+    revisions: readRevisionsFromVisibleBody(visibleBody),
   };
 }
 
@@ -91,14 +88,31 @@ const BUILT_IN_LEVELS: Record<string, number> = {
 /**
  * The paragraph styles that are headings, and how deep each one is.
  *
- * `w:outlineLvl` is the document's own answer and is preferred. Documents
+ * `w:outlineLvl` is the document's own answer and is preferred (0–8 are heading
+ * levels 1–9; 9 explicitly overrides inheritance back to body text). Documents
  * written by anything other than Word often omit it, so the style's `w:name` is
  * the fallback — Word stores the canonical English name there and localizes
  * only what it shows, which is why this works for a document in any language.
  * A style that says neither, but is based on one that does, inherits it.
  */
-export function readHeadingStyles(stylesXml: string): HeadingStyle[] {
+export interface HeadingStyleStats {
+  resolutionSteps: number;
+}
+
+export interface CommentAnchorStats {
+  activeVisits: number;
+  paragraphAttachChecks: number;
+  normalizedParagraphs: number;
+}
+
+export interface RevisionStats {
+  maxActiveDepth: number;
+  activeVisits: number;
+}
+
+export function readHeadingStyles(stylesXml: string, stats?: HeadingStyleStats): HeadingStyle[] {
   const byId = new Map<string, StyleRecord>();
+  const parents: Array<string | undefined> = [];
   let currentStyle: {
     styleId?: string;
     type?: string;
@@ -107,9 +121,12 @@ export function readHeadingStyles(stylesXml: string): HeadingStyle[] {
     outlineLevel?: number;
   } | undefined;
 
-  for (const tag of scanXmlTags(stylesXml)) {
-    if (tag.name === 'w:style') {
-      if (tag.closing) {
+  if (!stylesXml.includes('style')) {
+    return [];
+  }
+  for (const tag of scanCurrentXmlTags(resolveAlternateContent(stylesXml))) {
+    if (tag.closing) {
+      if (tag.isWord && tag.localName === 'style') {
         if (currentStyle?.type === 'paragraph' && currentStyle.styleId) {
           byId.set(currentStyle.styleId, {
             styleId: currentStyle.styleId,
@@ -119,22 +136,38 @@ export function readHeadingStyles(stylesXml: string): HeadingStyle[] {
           });
         }
         currentStyle = undefined;
-      } else if (!tag.selfClosing) {
-        currentStyle = {
-          styleId: xmlAttribute(tag.attributes, 'w:styleId'),
-          type: xmlAttribute(tag.attributes, 'w:type'),
-        };
       }
+      parents.pop();
       continue;
     }
-    if (!currentStyle || tag.closing) {continue;}
-    if (tag.name === 'w:name') {
-      currentStyle.name = xmlAttribute(tag.attributes, 'w:val');
-    } else if (tag.name === 'w:basedOn') {
-      currentStyle.basedOn = xmlAttribute(tag.attributes, 'w:val');
-    } else if (tag.name === 'w:outlineLvl') {
-      const outline = Number.parseInt(xmlAttribute(tag.attributes, 'w:val') ?? '', 10);
-      if (Number.isFinite(outline)) {currentStyle.outlineLevel = outline;}
+
+    const parent = parents[parents.length - 1];
+    const owner = parents[parents.length - 2];
+
+    if (tag.isWord && tag.localName === 'style') {
+      if (!tag.selfClosing) {
+        currentStyle = {
+          styleId: tag.wordAttr('styleId'),
+          // `w:type` is optional, and a style that omits it is a paragraph style.
+          type: tag.wordAttr('type') ?? 'paragraph',
+        };
+      }
+    } else if (currentStyle && tag.isWord) {
+      if (tag.localName === 'name' && parent === 'style') {
+        currentStyle.name = tag.wordAttr('val');
+      } else if (tag.localName === 'basedOn' && parent === 'style') {
+        currentStyle.basedOn = tag.wordAttr('val');
+      } else if (tag.localName === 'outlineLvl' && parent === 'pPr' && owner === 'style') {
+        const raw = tag.wordAttr('val')?.trim() ?? '';
+        if (/^\d+$/.test(raw)) {
+          const outline = Number.parseInt(raw, 10);
+          if (Number.isSafeInteger(outline)) {currentStyle.outlineLevel = outline;}
+        }
+      }
+    }
+
+    if (!tag.selfClosing) {
+      parents.push(tag.isWord ? tag.localName : undefined);
     }
   }
 
@@ -147,6 +180,7 @@ export function readHeadingStyles(stylesXml: string): HeadingStyle[] {
     let level: number | undefined;
 
     while (currentId !== undefined) {
+      if (stats) {stats.resolutionSteps += 1;}
       if (levels.has(currentId)) {
         level = levels.get(currentId);
         break;
@@ -156,12 +190,14 @@ export function readHeadingStyles(stylesXml: string): HeadingStyle[] {
       const style = byId.get(currentId);
       if (!style) {break;}
 
-      if (style.outlineLevel !== undefined && style.outlineLevel >= 0 && style.outlineLevel <= 8) {
-        level = style.outlineLevel + 1;
+      if (style.outlineLevel !== undefined) {
+        level = style.outlineLevel >= 0 && style.outlineLevel <= 8
+          ? style.outlineLevel + 1
+          : undefined;
         levels.set(currentId, level);
         break;
       }
-      const namedLevel = levelFromName(style.name);
+      const namedLevel = levelFromName(style.name) ?? levelFromName(style.styleId);
       if (namedLevel !== undefined) {
         level = namedLevel;
         levels.set(currentId, level);
@@ -188,6 +224,7 @@ export function readHeadingStyles(stylesXml: string): HeadingStyle[] {
   return headings.sort((left, right) => left.level - right.level
     || left.styleId.localeCompare(right.styleId));
 }
+
 export function levelFromName(name: string): number | undefined {
   const normalized = name.trim().toLowerCase();
   const built = BUILT_IN_LEVELS[normalized];
@@ -202,71 +239,156 @@ export function levelFromName(name: string): number | undefined {
  * Comments and revisions
  * ----------------------------------------------------------------------- */
 
+function readCommentsExtended(extendedXml: string): {
+  done: Set<string>;
+  parentOf: Map<string, string>;
+} {
+  const done = new Set<string>();
+  const parentOf = new Map<string, string>();
+  if (!extendedXml.includes('commentEx')) {
+    return { done, parentOf };
+  }
+
+  if (!/<!DOCTYPE|<!ENTITY/i.test(extendedXml)) {
+    let malformed = false;
+    try {
+      const parser = new DOMParser({
+        onError: () => {malformed = true;},
+      });
+      const document = parser.parseFromString(extendedXml, 'application/xml');
+      if (!malformed && document.documentElement) {
+        const elements = document.getElementsByTagName('*');
+        for (let index = 0; index < elements.length; index += 1) {
+          const element = elements.item(index);
+          if (!element || element.localName !== 'commentEx' || element.namespaceURI !== W15_NAMESPACE) {
+            continue;
+          }
+          const paraId = element.getAttributeNS(W15_NAMESPACE, 'paraId') || element.getAttribute('paraId');
+          if (!paraId) {continue;}
+          const doneAttr = element.getAttributeNS(W15_NAMESPACE, 'done') || element.getAttribute('done');
+          if (doneAttr && parseOnOff(doneAttr)) {done.add(paraId);}
+          const parent = element.getAttributeNS(W15_NAMESPACE, 'paraIdParent') || element.getAttribute('paraIdParent');
+          if (parent) {parentOf.set(paraId, parent);}
+        }
+        return { done, parentOf };
+      }
+    } catch {
+      // Fall back to fragment scanner for bare XML snippets without root/xmlns declarations.
+    }
+  }
+
+  for (const tag of scanCurrentXmlTags(extendedXml)) {
+    if (tag.closing || !tag.isW15 || tag.localName !== 'commentEx') {continue;}
+    const paraId = tag.nsAttr('paraId', W15_NAMESPACE, 'w15');
+    if (!paraId) {continue;}
+    const doneAttr = tag.nsAttr('done', W15_NAMESPACE, 'w15');
+    if (doneAttr && parseOnOff(doneAttr)) {done.add(paraId);}
+    const parent = tag.nsAttr('paraIdParent', W15_NAMESPACE, 'w15');
+    if (parent) {parentOf.set(paraId, parent);}
+  }
+  return { done, parentOf };
+}
+
 export function readComments(
   commentsXml: string,
   extendedXml: string,
-  hiddenStyles?: ReturnType<typeof readHiddenStyleInfo>,
+  hiddenStyles?: HiddenStyleInfo,
+  documentXml = '',
 ): DocumentComment[] {
-  const done = new Set<string>();
-  const parentOf = new Map<string, string>();
-  for (const tag of scanXmlTags(extendedXml)) {
-    if (tag.name !== 'w15:commentEx' || tag.closing) {continue;}
-    const paraId = xmlAttribute(tag.attributes, 'w15:paraId');
-    if (!paraId) {continue;}
-    if (attribute(tag.attributes, 'w15:done') === '1') {done.add(paraId);}
-    const parent = xmlAttribute(tag.attributes, 'w15:paraIdParent');
-    if (parent) {parentOf.set(paraId, parent);}
-  }
+  const visibleBody = documentXml === ''
+    ? ''
+    : removeHiddenRuns(resolveAlternateContent(documentXml), hiddenStyles);
+  return readCommentsFromVisibleBody([commentsXml], extendedXml, hiddenStyles, visibleBody);
+}
 
+function readCommentsFromVisibleBody(
+  commentsXmlParts: readonly string[],
+  extendedXml: string,
+  hiddenStyles: HiddenStyleInfo | undefined,
+  visibleBody: string,
+): DocumentComment[] {
   interface CommentBuilder {
     readonly start: number;
-    readonly attributes: string;
+    readonly id: string | undefined;
+    readonly author: string;
+    readonly initials: string | undefined;
+    readonly date: string | undefined;
+    readonly inheritedXmlns: ReadonlyMap<string, string>;
     readonly paraIds: string[];
   }
   const MAX_COMMENTS = 10000;
-  const MAX_COMMENT_DEPTH = 64;
-  const stack: CommentBuilder[] = [];
+  const MAX_TOTAL_COMMENT_TEXT = 1024 * 1024;
+  let commentTextBudget = MAX_TOTAL_COMMENT_TEXT;
   const commentOfParagraph = new Map<string, string>();
   const paraIdsByComment = new Map<string, string[]>();
   const comments: DocumentComment[] = [];
-  let ignoredDepth = 0;
 
-  for (const tag of scanXmlTags(commentsXml)) {
-    if (tag.name === 'w:comment') {
-      if (tag.closing) {
-        if (ignoredDepth > 0) {
-          ignoredDepth -= 1;
-          continue;
+  for (const rawCommentsXml of commentsXmlParts) {
+    if (!rawCommentsXml.includes('comment')) {continue;}
+    const resolvedCommentsXml = resolveAlternateContent(rawCommentsXml);
+    const stack: CommentBuilder[] = [];
+    let ignoredDepth = 0;
+
+    for (const tag of scanCurrentXmlTags(resolvedCommentsXml)) {
+      if (tag.isWord && tag.localName === 'comment') {
+        if (tag.closing) {
+          if (ignoredDepth > 0) {
+            ignoredDepth -= 1;
+            continue;
+          }
+          const builder = stack.pop();
+          if (!builder || builder.id === undefined) {continue;}
+          for (const paraId of builder.paraIds) {commentOfParagraph.set(paraId, builder.id);}
+          paraIdsByComment.set(builder.id, builder.paraIds);
+          let text = '';
+          if (commentTextBudget > 0) {
+            const rawBlock = resolvedCommentsXml.slice(builder.start, tag.end);
+            const block = propagateXmlnsToTopLevelElements(rawBlock, builder.inheritedXmlns);
+            text = xmlToLines(block, hiddenStyles).trim().slice(0, commentTextBudget);
+            commentTextBudget -= text.length;
+          }
+          comments.push({
+            id: builder.id,
+            author: builder.author,
+            initials: builder.initials,
+            date: builder.date,
+            text,
+          });
+        } else if (!tag.selfClosing) {
+          // A comment never holds another. One written inside another stays
+          // part of the outer one's text rather than being read again on its
+          // own: each level of nesting used to repeat everything inside it.
+          if (ignoredDepth > 0 || stack.length > 0 || comments.length >= MAX_COMMENTS) {
+            ignoredDepth += 1;
+          } else {
+            stack.push({
+              start: tag.start,
+              id: tag.wordAttr('id'),
+              author: tag.wordAttr('author') ?? 'Unknown',
+              initials: tag.wordAttr('initials'),
+              date: tag.wordAttr('date'),
+              inheritedXmlns: tag.activeBindings(),
+              paraIds: [],
+            });
+          }
         }
-        const builder = stack.pop();
-        if (!builder) {continue;}
-        const id = attribute(builder.attributes, 'w:id');
-        if (id === undefined) {continue;}
-        for (const paraId of builder.paraIds) {commentOfParagraph.set(paraId, id);}
-        paraIdsByComment.set(id, builder.paraIds);
-        const block = commentsXml.slice(builder.start, tag.end);
-        comments.push({
-          id,
-          author: attribute(builder.attributes, 'w:author') ?? 'Unknown',
-          initials: attribute(builder.attributes, 'w:initials'),
-          date: attribute(builder.attributes, 'w:date'),
-          text: xmlToLines(block, hiddenStyles).trim(),
-        });
-      } else if (!tag.selfClosing) {
-        if (ignoredDepth > 0 || stack.length >= MAX_COMMENT_DEPTH || comments.length + stack.length >= MAX_COMMENTS) {
-          ignoredDepth += 1;
-        } else {
-          stack.push({ start: tag.start, attributes: tag.attributes, paraIds: [] });
-        }
+        continue;
       }
-      continue;
-    }
-    if (!tag.closing && ignoredDepth === 0) {
-      const paraId = xmlAttribute(tag.attributes, 'w14:paraId');
-      const current = stack[stack.length - 1];
-      if (paraId && current) {current.paraIds.push(paraId);}
+      if (!tag.closing && ignoredDepth === 0) {
+        const paraId = tag.nsAttr('paraId', W14_NAMESPACE, 'w14');
+        const current = stack[stack.length - 1];
+        if (paraId && current) {current.paraIds.push(paraId);}
+      }
     }
   }
+
+  if (comments.length === 0) {
+    return [];
+  }
+  const anchors = visibleBody === ''
+    ? undefined
+    : readCommentAnchorsFromVisibleBody(visibleBody);
+  const { done, parentOf } = readCommentsExtended(extendedXml);
 
   return comments.map((comment) => {
     const paraIds = paraIdsByComment.get(comment.id) ?? [];
@@ -275,24 +397,305 @@ export function readComments(
       .map((paraId) => parentOf.get(paraId))
       .find((parent) => parent !== undefined);
     const replyTo = parentParagraph ? commentOfParagraph.get(parentParagraph) : undefined;
+    const validReplyTo = replyTo !== undefined && replyTo !== comment.id ? replyTo : undefined;
+    const anchorText = anchors?.get(comment.id)
+      ?? (validReplyTo !== undefined ? anchors?.get(validReplyTo) : undefined);
     return {
       ...comment,
+      ...(anchorText !== undefined ? { anchorText } : {}),
       ...(resolved ? { resolved } : {}),
-      ...(replyTo !== undefined && replyTo !== comment.id ? { replyTo } : {}),
+      ...(validReplyTo !== undefined ? { replyTo: validReplyTo } : {}),
     };
   });
 }
+
+/**
+ * The visible body text each comment is anchored on.
+ *
+ * For a comment that spans a range (`w:commentRangeStart` .. `w:commentRangeEnd`),
+ * this is the visible text inside that range. For a point comment (or a range
+ * that holds no visible text of its own), this falls back to the visible text
+ * of the `<w:p>` paragraph containing the comment start or reference.
+ */
+export function readCommentAnchors(
+  documentXml: string,
+  hiddenStyles?: HiddenStyleInfo,
+  stats?: CommentAnchorStats,
+): Map<string, string> {
+  const visibleBody = removeHiddenRuns(resolveAlternateContent(documentXml), hiddenStyles);
+  return readCommentAnchorsFromVisibleBody(visibleBody, stats);
+}
+
+function readCommentAnchorsFromVisibleBody(
+  visibleBody: string,
+  stats?: CommentAnchorStats,
+): Map<string, string> {
+  interface ParagraphRecord {
+    text: string;
+  }
+
+  interface CommentAnchorBuilder {
+    rangeText: string;
+    active: boolean;
+    hasRange: boolean;
+    rangeComplete: boolean;
+    /** The break {@link appendText} last saw for this comment; see `breakCount`. */
+    breaksSeen: number;
+    readonly paragraphs: ParagraphRecord[];
+  }
+
+  if (!visibleBody.includes('commentRangeStart') && !visibleBody.includes('commentReference')) {
+    return new Map();
+  }
+  const MAX_COMMENT_ANCHORS = 10000;
+  const MAX_PARAGRAPH_TEXT = 64 * 1024;
+  const MAX_TOTAL_ANCHOR_TEXT = 1024 * 1024;
+  const builders = new Map<string, CommentAnchorBuilder>();
+  const active: CommentAnchorBuilder[] = [];
+  const paragraphs: ParagraphRecord[] = [];
+  const textElements: string[] = [];
+  let cursor = 0;
+  let fallbackDepth = 0;
+  let fieldDepth = 0;
+  let delDepth = 0;
+  let totalText = 0;
+  /**
+   * Counts the tabs, breaks and paragraph ends seen so far. A comment takes
+   * the space they stand for when its next text arrives, so a break costs
+   * nothing however many comments are open: going through every open comment
+   * at each of a few million `<w:tab/>` elements would stall the reader.
+   */
+  let breakCount = 0;
+
+  const getOrCreateBuilder = (id: string): CommentAnchorBuilder | undefined => {
+    const existing = builders.get(id);
+    if (existing) {
+      return existing;
+    }
+    if (builders.size >= MAX_COMMENT_ANCHORS) {
+      return undefined;
+    }
+    const created: CommentAnchorBuilder = {
+      rangeText: '',
+      active: false,
+      hasRange: false,
+      rangeComplete: false,
+      breaksSeen: 0,
+      paragraphs: [],
+    };
+    builders.set(id, created);
+    return created;
+  };
+
+  const attachCurrentParagraph = (builder: CommentAnchorBuilder): void => {
+    const currentParagraph = paragraphs[paragraphs.length - 1];
+    // Only the last one is compared: searching the whole list made a comment
+    // referenced from many paragraphs quadratic. A paragraph listed twice,
+    // around a nested one, changes nothing, as the first with text is used.
+    if (currentParagraph) {
+      if (stats) {stats.paragraphAttachChecks += 1;}
+      if (builder.paragraphs[builder.paragraphs.length - 1] !== currentParagraph) {
+        builder.paragraphs.push(currentParagraph);
+      }
+    }
+  };
+
+  const appendText = (rawSlice: string): void => {
+    if (
+      rawSlice === ''
+      || fallbackDepth > 0
+      || fieldDepth > 0
+      || delDepth > 0
+    ) {
+      return;
+    }
+    const textElement = textElements[textElements.length - 1];
+    if (textElement !== 't') {
+      return;
+    }
+    const value = decodeXmlTextSlice(rawSlice);
+    if (value === '') {return;}
+
+    const currentParagraph = paragraphs[paragraphs.length - 1];
+    if (currentParagraph && currentParagraph.text.length < MAX_PARAGRAPH_TEXT) {
+      currentParagraph.text += value.slice(0, MAX_PARAGRAPH_TEXT - currentParagraph.text.length);
+    }
+
+    for (const comment of active) {
+      if (stats) {stats.activeVisits += 1;}
+      if (totalText >= MAX_TOTAL_ANCHOR_TEXT) {
+        break;
+      }
+      const separator = comment.breaksSeen !== breakCount
+        && comment.rangeText !== ''
+        && !comment.rangeText.endsWith(' ')
+        ? ' '
+        : '';
+      comment.breaksSeen = breakCount;
+      const addition = (separator + value).slice(0, MAX_TOTAL_ANCHOR_TEXT - totalText);
+      comment.rangeText += addition;
+      totalText += addition.length;
+    }
+  };
+
+  const appendSpace = (includeParagraph: boolean): void => {
+    if (fallbackDepth > 0 || fieldDepth > 0 || delDepth > 0) {
+      return;
+    }
+    if (includeParagraph) {
+      const currentParagraph = paragraphs[paragraphs.length - 1];
+      if (
+        currentParagraph
+        && currentParagraph.text !== ''
+        && !currentParagraph.text.endsWith(' ')
+        && currentParagraph.text.length < MAX_PARAGRAPH_TEXT
+      ) {
+        currentParagraph.text += ' ';
+      }
+    }
+    breakCount += 1;
+  };
+
+  for (const tag of scanCurrentXmlTags(visibleBody)) {
+    appendText(visibleBody.slice(cursor, tag.start));
+    cursor = tag.end;
+
+    if (tag.isMc && tag.localName === 'Fallback') {
+      fallbackDepth = Math.max(0, fallbackDepth + (tag.closing ? -1 : tag.selfClosing ? 0 : 1));
+      continue;
+    }
+    if (!tag.isWord) {continue;}
+
+    if (tag.localName === 'p') {
+      if (tag.closing) {
+        paragraphs.pop();
+        appendSpace(false);
+      } else if (!tag.selfClosing) {
+        paragraphs.push({ text: '' });
+      }
+      continue;
+    }
+
+    if (!tag.closing && tag.localName === 'commentRangeStart') {
+      const id = tag.wordAttr('id');
+      if (id !== undefined) {
+        const builder = getOrCreateBuilder(id);
+        if (builder) {
+          attachCurrentParagraph(builder);
+          if (!builder.hasRange) {
+            builder.hasRange = true;
+            builder.active = true;
+            active.push(builder);
+          }
+        }
+      }
+      continue;
+    }
+
+    if (!tag.closing && tag.localName === 'commentRangeEnd') {
+      const id = tag.wordAttr('id');
+      if (id !== undefined) {
+        const builder = builders.get(id);
+        if (builder?.active) {
+          builder.active = false;
+          builder.rangeComplete = true;
+          const index = active.indexOf(builder);
+          if (index >= 0) {
+            active.splice(index, 1);
+          }
+        }
+      }
+      continue;
+    }
+
+    if (!tag.closing && tag.localName === 'commentReference') {
+      const id = tag.wordAttr('id');
+      if (id !== undefined) {
+        const builder = getOrCreateBuilder(id);
+        if (builder) {
+          attachCurrentParagraph(builder);
+        }
+      }
+      continue;
+    }
+
+    if (tag.localName === 'instrText' || tag.localName === 'delInstrText' || tag.localName === 'fldData') {
+      fieldDepth = Math.max(0, fieldDepth + (tag.closing ? -1 : tag.selfClosing ? 0 : 1));
+    } else if (tag.localName === 'del' || tag.localName === 'moveFrom') {
+      delDepth = Math.max(0, delDepth + (tag.closing ? -1 : tag.selfClosing ? 0 : 1));
+    } else if (tag.localName === 't' || tag.localName === 'delText') {
+      if (tag.closing) {textElements.pop();}
+      else if (!tag.selfClosing) {textElements.push(tag.localName);}
+    } else if (!tag.closing && (tag.localName === 'tab' || tag.localName === 'br' || tag.localName === 'cr')) {
+      appendSpace(true);
+    }
+  }
+
+  appendText(visibleBody.slice(cursor));
+
+  // Many comments can fall back on one paragraph, so its text is normalized
+  // once, and fallbacks count against the same total as ranges: ten thousand
+  // copies of one long paragraph would otherwise be hundreds of megabytes.
+  const normalizedParagraphs = new Map<ParagraphRecord, string>();
+  const normalizedText = (paragraph: ParagraphRecord): string => {
+    let normalized = normalizedParagraphs.get(paragraph);
+    if (normalized === undefined) {
+      if (stats) {stats.normalizedParagraphs += 1;}
+      normalized = paragraph.text.replaceAll(/\s+/g, ' ').trim();
+      normalizedParagraphs.set(paragraph, normalized);
+    }
+    return normalized;
+  };
+  const anchors = new Map<string, string>();
+  let anchorBudget = MAX_TOTAL_ANCHOR_TEXT;
+  for (const [id, builder] of builders) {
+    if (anchorBudget <= 0) {
+      break;
+    }
+    let anchor = builder.rangeComplete
+      ? builder.rangeText.replaceAll(/\s+/g, ' ').trim()
+      : '';
+    if (anchor === '') {
+      for (const paragraph of builder.paragraphs) {
+        anchor = normalizedText(paragraph);
+        if (anchor !== '') {
+          break;
+        }
+      }
+    }
+    if (anchor !== '') {
+      const bounded = anchor.slice(0, anchorBudget);
+      anchors.set(id, bounded);
+      anchorBudget -= bounded.length;
+    }
+  }
+  return anchors;
+}
+
 /**
  * Comment ids in the order the body anchors them, which is reading order. A
  * comment is anchored where its range starts, or at its reference when it has
  * no range — a comment on a point rather than on a stretch of text.
  */
 export function readCommentOrder(documentXml: string): string[] {
+  return readCommentOrderFromVisibleBody(resolveAlternateContent(documentXml));
+}
+
+function readCommentOrderFromVisibleBody(visibleBody: string): string[] {
   const order: string[] = [];
+  if (!visibleBody.includes('commentRangeStart') && !visibleBody.includes('commentReference')) {
+    return order;
+  }
   const seen = new Set<string>();
-  for (const tag of scanXmlTags(documentXml)) {
-    if (tag.closing || (tag.name !== 'w:commentRangeStart' && tag.name !== 'w:commentReference')) {continue;}
-    const id = xmlAttribute(tag.attributes, 'w:id');
+  for (const tag of scanCurrentXmlTags(visibleBody)) {
+    if (
+      tag.closing
+      || !tag.isWord
+      || (tag.localName !== 'commentRangeStart' && tag.localName !== 'commentReference')
+    ) {
+      continue;
+    }
+    const id = tag.wordAttr('id');
     if (id !== undefined && !seen.has(id)) {
       seen.add(id);
       order.push(id);
@@ -317,35 +720,56 @@ export function readCommentOrder(documentXml: string): string[] {
  * - **Nested**: text one reviewer inserted and another deleted is a `w:del`
  *   inside a `w:ins`. Both are listed; the insertion shows what is left of it.
  */
-export function readRevisions(documentXml: string): DocumentRevision[] {
+export function readRevisions(
+  documentXml: string,
+  hiddenStyles?: HiddenStyleInfo,
+  stats?: RevisionStats,
+): DocumentRevision[] {
+  const visibleBody = removeHiddenRuns(resolveAlternateContent(documentXml), hiddenStyles);
+  return readRevisionsFromVisibleBody(visibleBody, stats);
+}
+
+/** Any `ins` or `del` start tag, whatever its prefix: cheaper than scanning a body that has none. */
+const REVISION_ELEMENT = /<(?:[^\s<>/:]+:)?(?:ins|del)[\s/>]/;
+
+function readRevisionsFromVisibleBody(
+  visibleBody: string,
+  stats?: RevisionStats,
+): DocumentRevision[] {
   interface RevisionBuilder {
     readonly kind: 'ins' | 'del';
-    readonly attributes: string;
+    readonly id: string | undefined;
+    readonly author: string;
+    readonly date: string | undefined;
     text: string;
     complete: boolean;
   }
 
+  if (!REVISION_ELEMENT.test(visibleBody)) {
+    return [];
+  }
   const MAX_REVISION_ELEMENTS = 10000;
   const MAX_REVISION_DEPTH = 64;
   const MAX_TOTAL_REVISION_TEXT = 1024 * 1024;
   const builders: RevisionBuilder[] = [];
   const active: RevisionBuilder[] = [];
   const textElements: string[] = [];
-  const runs: boolean[] = [];
   let cursor = 0;
   let fallbackDepth = 0;
   let fieldDepth = 0;
   let ignoredRevisionDepth = 0;
   let totalText = 0;
 
-  const appendText = (value: string): void => {
-    if (value === '' || totalText >= MAX_TOTAL_REVISION_TEXT || fallbackDepth > 0 || fieldDepth > 0) {return;}
+  const appendText = (rawSlice: string): void => {
+    if (rawSlice === '' || totalText >= MAX_TOTAL_REVISION_TEXT || fallbackDepth > 0 || fieldDepth > 0) {return;}
     const textElement = textElements[textElements.length - 1];
-    if (textElement !== 'w:t' && textElement !== 'w:delText') {return;}
-    if (runs[runs.length - 1]) {return;}
+    if (textElement !== 't' && textElement !== 'delText') {return;}
+    const value = decodeXmlTextSlice(rawSlice);
+    if (value === '') {return;}
 
     for (const revision of active) {
-      if (textElement === 'w:delText' && revision.kind !== 'del') {continue;}
+      if (stats) {stats.activeVisits += 1;}
+      if (textElement === 'delText' && revision.kind !== 'del') {continue;}
       const addition = value.slice(0, MAX_TOTAL_REVISION_TEXT - totalText);
       revision.text += addition;
       totalText += addition.length;
@@ -363,18 +787,24 @@ export function readRevisions(documentXml: string): DocumentRevision[] {
     }
   };
 
-  for (const tag of scanXmlTags(documentXml)) {
-    appendText(documentXml.slice(cursor, tag.start));
+  for (const tag of scanCurrentXmlTags(visibleBody)) {
+    appendText(visibleBody.slice(cursor, tag.start));
     cursor = tag.end;
 
-    if (tag.name === 'w:ins' || tag.name === 'w:del') {
+    if (tag.isMc && tag.localName === 'Fallback') {
+      fallbackDepth = Math.max(0, fallbackDepth + (tag.closing ? -1 : tag.selfClosing ? 0 : 1));
+      continue;
+    }
+    if (!tag.isWord) {continue;}
+
+    if (tag.localName === 'ins' || tag.localName === 'del') {
       if (tag.closing) {
         if (ignoredRevisionDepth > 0) {
           ignoredRevisionDepth -= 1;
         } else {
           for (let index = active.length - 1; index >= 0; index -= 1) {
             const revision = active[index];
-            if (revision?.kind === tag.name.slice(2)) {
+            if (revision?.kind === tag.localName) {
               revision.complete = true;
               active.splice(index, 1);
               break;
@@ -386,79 +816,95 @@ export function readRevisions(documentXml: string): DocumentRevision[] {
           ignoredRevisionDepth += 1;
         } else {
           const revision: RevisionBuilder = {
-            kind: tag.name.slice(2) as 'ins' | 'del',
-            attributes: tag.attributes,
+            kind: tag.localName,
+            id: tag.wordAttr('id'),
+            author: tag.wordAttr('author') ?? 'Unknown',
+            date: tag.wordAttr('date'),
             text: '',
             complete: false,
           };
           builders.push(revision);
           active.push(revision);
+          if (stats && active.length > stats.maxActiveDepth) {
+            stats.maxActiveDepth = active.length;
+          }
         }
       }
       continue;
     }
 
-    if (tag.name === 'w:r') {
-      if (tag.closing) {runs.pop();}
-      else if (!tag.selfClosing) {runs.push(false);}
-      continue;
-    }
-    if (!tag.closing && (tag.name === 'w:vanish' || tag.name === 'w:specVanish')) {
-      const value = attribute(tag.attributes, 'w:val')?.toLowerCase();
-      if (value !== '0' && value !== 'false' && value !== 'off' && runs.length > 0) {
-        runs[runs.length - 1] = true;
-      }
-    }
-
-    if (tag.name === 'mc:Fallback') {
-      fallbackDepth = Math.max(0, fallbackDepth + (tag.closing ? -1 : tag.selfClosing ? 0 : 1));
-    } else if (tag.name === 'w:instrText') {
+    if (tag.localName === 'instrText' || tag.localName === 'delInstrText' || tag.localName === 'fldData') {
       fieldDepth = Math.max(0, fieldDepth + (tag.closing ? -1 : tag.selfClosing ? 0 : 1));
-    } else if (tag.name === 'w:t' || tag.name === 'w:delText') {
+    } else if (tag.localName === 't' || tag.localName === 'delText') {
       if (tag.closing) {textElements.pop();}
-      else if (!tag.selfClosing) {textElements.push(tag.name);}
-    } else if (!tag.closing && (tag.name === 'w:tab' || tag.name === 'w:br')) {
+      else if (!tag.selfClosing) {textElements.push(tag.localName);}
+    } else if (!tag.closing && (tag.localName === 'tab' || tag.localName === 'br' || tag.localName === 'cr')) {
       appendSpace();
-    } else if (tag.closing && tag.name === 'w:p') {
+    } else if (tag.closing && tag.localName === 'p') {
       appendSpace();
     }
   }
 
-  appendText(documentXml.slice(cursor));
+  appendText(visibleBody.slice(cursor));
   return builders
     .filter((revision) => revision.complete)
     .map((revision) => ({
       revision,
-      text: decodeEntities(revision.text).replaceAll(/\s+/g, ' ').trim(),
+      text: revision.text.replaceAll(/\s+/g, ' ').trim(),
     }))
     .filter(({ text }) => text !== '')
-    .map(({ revision, text }) => {
-      const id = attribute(revision.attributes, 'w:id');
-      return {
-        type: revision.kind === 'ins' ? 'insertion' : 'deletion',
-        ...(id !== undefined ? { id } : {}),
-        author: attribute(revision.attributes, 'w:author') ?? 'Unknown',
-        date: attribute(revision.attributes, 'w:date'),
-        text,
-      };
-    });
+    .map(({ revision, text }) => ({
+      type: revision.kind === 'ins' ? 'insertion' : 'deletion',
+      ...(revision.id !== undefined ? { id: revision.id } : {}),
+      author: revision.author,
+      date: revision.date,
+      text,
+    }));
 }
+
 /* --------------------------------------------------------------------------
- * XML reading
+ * XML helpers
  * ----------------------------------------------------------------------- */
 
-/** An attribute's value, with the entities XML escapes it with decoded. */
-function attribute(xml: string, name: string): string | undefined {
-  const parsed = xmlAttribute(xml, name);
-  if (parsed !== undefined) {
-    return parsed;
+/** Decodes text between tags, preserving CDATA verbatim and skipping XML comments. */
+function decodeXmlTextSlice(slice: string): string {
+  if (!slice.includes('<')) {
+    return decodeEntities(slice);
   }
-  const escaped = name.replaceAll(':', '\\:');
-  const match = new RegExp(`(?:^|\\s)${escaped}="([^"]*)"`).exec(xml);
-  return match?.[1] === undefined ? undefined : decodeEntities(match[1]);
+  const parts: string[] = [];
+  let cursor = 0;
+  while (cursor < slice.length) {
+    const start = slice.indexOf('<', cursor);
+    if (start < 0) {
+      parts.push(decodeEntities(slice.slice(cursor)));
+      break;
+    }
+    if (start > cursor) {
+      parts.push(decodeEntities(slice.slice(cursor, start)));
+    }
+    if (slice.startsWith('<![CDATA[', start)) {
+      const end = slice.indexOf(']]>', start + 9);
+      if (end < 0) {
+        parts.push(slice.slice(start + 9));
+        break;
+      }
+      parts.push(slice.slice(start + 9, end));
+      cursor = end + 3;
+      continue;
+    }
+    if (slice.startsWith('<!--', start)) {
+      const end = slice.indexOf('-->', start + 4);
+      cursor = end < 0 ? slice.length : end + 3;
+      continue;
+    }
+    // Unexpected markup fragment inside skipped gap; drop it.
+    const end = slice.indexOf('>', start + 1);
+    if (end < 0) {break;}
+    cursor = end + 1;
+  }
+  return parts.join('');
 }
 
-async function readPart(zip: JSZip, name: string): Promise<string> {
-  const file = zip.file(name);
-  return file ? file.async('text') : '';
+async function readPart(docx: DocxPackage, name: string | undefined): Promise<string> {
+  return name === undefined ? '' : (await docx.readText(name)) ?? '';
 }

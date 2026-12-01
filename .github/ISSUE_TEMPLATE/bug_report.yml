@@ -1,0 +1,126 @@
+name: Bug report
+description: Report a problem with opening, reading, searching, exporting or comparing a Word document.
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting a problem. Do not attach a confidential document; a minimal sample that reproduces the issue, or the relevant log lines, is enough.
+
+  - type: input
+    id: showdocx-version
+    attributes:
+      label: ShowDocx version
+      description: Shown next to ShowDocx in the Extensions view, or in the VSIX file name.
+    validations:
+      required: true
+
+  - type: input
+    id: vscode-version
+    attributes:
+      label: VS Code version
+      description: From Help > About (Code > About Visual Studio Code on macOS).
+      placeholder: "e.g. 1.96.0"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: operating-system
+    attributes:
+      label: Operating system
+      options:
+        - Windows
+        - macOS
+        - Linux
+        - Other
+    validations:
+      required: true
+
+  - type: dropdown
+    id: environment
+    attributes:
+      label: Where VS Code is running
+      options:
+        - Desktop
+        - Remote - SSH
+        - Dev Containers
+        - GitHub Codespaces
+        - Virtual workspace (for example GitHub Repositories)
+        - Other
+    validations:
+      required: true
+
+  - type: dropdown
+    id: installation
+    attributes:
+      label: How ShowDocx was installed
+      options:
+        - Visual Studio Marketplace
+        - VSIX file
+        - Built from source
+    validations:
+      required: true
+
+  - type: dropdown
+    id: workspace-trust
+    attributes:
+      label: Workspace trust
+      options:
+        - Trusted
+        - Restricted Mode
+        - Not sure
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: What did you do, in order, before the problem appeared?
+      placeholder: |
+        1. Open ...
+        2. Run ...
+        3. See ...
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behaviour
+    validations:
+      required: true
+
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual behaviour
+      description: Include the exact message if one appeared.
+    validations:
+      required: true
+
+  - type: textarea
+    id: log
+    attributes:
+      label: ShowDocx log
+      description: "Run **ShowDocx: Show Log** from the Command Palette, reproduce the problem, and paste the relevant lines. Remove anything confidential. If the log is empty, say so."
+      render: text
+    validations:
+      required: true
+
+  - type: input
+    id: document
+    attributes:
+      label: Document details
+      description: Optional. Format (.docx, .docm, .dotx, .dotm), approximate size, and whether it uses tracked changes, comments, macros or password protection.
+    validations:
+      required: false
+
+  - type: textarea
+    id: additional
+    attributes:
+      label: Additional context
+      description: Screenshots, a minimal sample document, or anything else that helps.
+    validations:
+      required: false

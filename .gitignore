@@ -3,6 +3,7 @@ dist/
 dist-test/
 playwright-report/
 test-results/
+coverage/
 *.vsix
 *.sha256
 *.log

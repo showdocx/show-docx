@@ -1,10 +1,11 @@
 import { strict as assert } from 'node:assert';
-import { copyFile, mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
+import { copyFile, mkdir, mkdtemp, readFile, realpath, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import * as path from 'node:path';
 import * as vscode from 'vscode';
 import { after, afterEach, before, describe, it } from 'mocha';
 import { Document, Packer, Paragraph } from 'docx';
+import { FILENAME_PATTERN } from '../../shared/documentExtensions';
 import {
   cancelMirrorRefresh,
   disposeMirrorRefreshes,
@@ -13,6 +14,7 @@ import {
   mirrorUriFor,
   ownsMirror,
   planMirrors,
+  readMirrorSettings,
   refreshExistingMirror,
   scheduleMirrorRefresh,
   writePlannedMirror,
@@ -328,11 +330,41 @@ describe('Keeping a Markdown mirror up to date', () => {
     }
   });
 
+  it('takes the mirror and export settings from the workspace folder a document is in', async function () {
+    this.timeout(30_000);
+    const workspace = vscode.workspace.workspaceFolders?.[0];
+    assert.ok(workspace);
+    const settingsFolder = path.join(workspace.uri.fsPath, '.vscode');
+    const hadSettings = await stat(settingsFolder).then(() => true, () => false);
+    const source = vscode.Uri.joinPath(workspace.uri, 'simple.docx');
+    const folderSettings = vscode.workspace.getConfiguration('showDocx', workspace.uri);
+    const keys = ['markdownMirror', 'markdownMirrorDirectory', 'exportLocation', 'autoReload'];
+    try {
+      // VS Code refuses a folder value for a setting that is not resource-scoped.
+      await folderSettings.update('markdownMirror', 'onChange', vscode.ConfigurationTarget.WorkspaceFolder);
+      await folderSettings.update('markdownMirrorDirectory', 'folder-mirrors', vscode.ConfigurationTarget.WorkspaceFolder);
+      await folderSettings.update('exportLocation', 'alongside', vscode.ConfigurationTarget.WorkspaceFolder);
+      await folderSettings.update('autoReload', false, vscode.ConfigurationTarget.WorkspaceFolder);
+
+      assert.deepEqual(readMirrorSettings(source), { mode: 'onChange', directory: 'folder-mirrors' });
+      const forDocument = vscode.workspace.getConfiguration('showDocx', source);
+      assert.equal(forDocument.inspect<string>('exportLocation')?.workspaceFolderValue, 'alongside');
+      assert.equal(forDocument.get<boolean>('autoReload'), false);
+    } finally {
+      for (const key of keys) {
+        await folderSettings.update(key, undefined, vscode.ConfigurationTarget.WorkspaceFolder);
+      }
+      if (!hadSettings) {
+        await rm(settingsFolder, { recursive: true, force: true });
+      }
+    }
+  });
+
   it('refreshes an unopened workspace document through the actual extension watcher', async function () {
     this.timeout(30_000);
     const extension = vscode.extensions.getExtension('showdocx.show-docx');
     assert.ok(extension);
-    assert.ok(extension.packageJSON.activationEvents.includes('onStartupFinished'));
+    assert.ok(extension.packageJSON.activationEvents.includes(`workspaceContains:**/${FILENAME_PATTERN}`));
     const workspace = vscode.workspace.workspaceFolders?.[0];
     assert.ok(workspace);
     const directory = await mkdtemp(path.join(workspace.uri.fsPath, 'mirror-watcher-'));

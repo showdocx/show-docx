@@ -89,13 +89,29 @@ describe('Reading a DOCX for a language model', () => {
     assert.ok(text.includes('**bold**'), 'emphasis should survive');
   });
 
-  it('honours the length an agent asks for', async function () {
+  it('truncates strictly without a notice when maxCharacters is under 60', async function () {
     this.timeout(30_000);
 
     const text = textOf(await invoke({ filePath: 'simple.docx', maxCharacters: 40 }));
+    const { body, trailer } = extractDelimitedDocument(text);
 
-    assert.ok(text.includes('showing the first'), text);
-    assert.ok(text.includes('maxCharacters'), 'the agent must be told how to read more');
+    assert.ok(body.length <= 40, `Expected body length <= 40, got ${body.length}`);
+    assert.ok(!body.includes('showing the first'), body);
+    assert.ok(!trailer.includes('showing the first'), trailer);
+    assert.ok(!text.includes('maxCharacters'), text);
+  });
+
+  it('honours maxCharacters >= 140 and tells the agent how to read more', async function () {
+    this.timeout(30_000);
+
+    const text = textOf(await invoke({ filePath: 'simple.docx', maxCharacters: 200 }));
+    const { body, trailer } = extractDelimitedDocument(text);
+
+    assert.ok(body.length <= 200, `Expected body length <= 200, got ${body.length}`);
+    assert.ok(!body.includes('showing the first'), 'truncation notice must sit outside the closing delimiter');
+    assert.ok(trailer.includes('showing the first'), trailer);
+    assert.ok(trailer.includes('maxCharacters'), 'the agent must be told how to read more');
+    assert.ok(body.length + trailer.trim().length <= 200);
   });
 
   it('refuses a document outside the workspace', async function () {
@@ -194,6 +210,19 @@ describe('Detecting the chat API', () => {
     assert.equal(declared[0]?.name, 'docx');
   });
 });
+
+function extractDelimitedDocument(text: string): { body: string; trailer: string } {
+  const startMatch = /<<<SHOWDOCX_DOCUMENT_START_([A-Za-z0-9_-]{24})>>>\n/.exec(text);
+  assert.ok(startMatch, `Expected start delimiter in: ${text.slice(0, 300)}`);
+  const endMarker = `\n<<<SHOWDOCX_DOCUMENT_END_${startMatch[1]}>>>`;
+  const bodyStart = startMatch.index + startMatch[0].length;
+  const endIndex = text.indexOf(endMarker, bodyStart);
+  assert.ok(endIndex >= bodyStart, `Expected closing delimiter in: ${text.slice(0, 300)}`);
+  return {
+    body: text.slice(bodyStart, endIndex),
+    trailer: text.slice(endIndex + endMarker.length),
+  };
+}
 
 async function invoke(input: unknown): Promise<ToolResult> {
   const api = languageModel();

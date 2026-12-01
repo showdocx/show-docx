@@ -1,10 +1,13 @@
-import JSZip from 'jszip';
 import { DOMParser, XMLSerializer } from '@xmldom/xmldom';
-import { decodeEntities } from './htmlToText';
+import type { DocumentProperties } from '../../shared/documentTypes';
+import { decodeEntities } from './xmlEntities';
 import { fingerprintBytes } from './fingerprint';
-import { loadAndValidateZip } from '../docxLoader';
+import { DocxPackage, isXmlPartName, loadDocxPackage } from '../docxLoader';
 import type { ZipValidationOptions } from '../docxLoader';
-import { scanXmlTags } from './xmlScanner';
+import { bytesEqual } from '../utils/bytes';
+import { scanScopedXmlTags } from './xmlScanner';
+
+export type { DocumentProperties } from '../../shared/documentTypes';
 
 /**
  * The facts a Word package states about itself: who wrote it, when, which
@@ -13,28 +16,6 @@ import { scanXmlTags } from './xmlScanner';
  * Three features read these — the properties panel, the status bar counts and
  * the image export — so the package is opened and understood in one place.
  */
-
-export interface DocumentProperties {
-  readonly title?: string;
-  readonly subject?: string;
-  readonly creator?: string;
-  readonly lastModifiedBy?: string;
-  readonly created?: string;
-  readonly modified?: string;
-  readonly revision?: string;
-  readonly keywords?: string;
-  readonly description?: string;
-  readonly category?: string;
-  readonly application?: string;
-  readonly template?: string;
-  readonly company?: string;
-  /**
-   * The page count Word recorded when it last saved. Absent from documents
-   * written by anything else, and stale the moment another tool edits them —
-   * which is why it is weighed against the pages the viewer rendered.
-   */
-  readonly pages?: number;
-}
 
 /** One image stored in the package. */
 export interface MediaEntry {
@@ -45,20 +26,40 @@ export interface MediaEntry {
   readonly digest: string;
 }
 
-const CORE_FIELDS: Record<string, keyof DocumentProperties> = {
-  'dc:title': 'title',
-  'dc:subject': 'subject',
-  'dc:creator': 'creator',
-  'dc:description': 'description',
-  'cp:lastModifiedBy': 'lastModifiedBy',
-  'cp:revision': 'revision',
-  'cp:keywords': 'keywords',
-  'cp:category': 'category',
-  'dcterms:created': 'created',
-  'dcterms:modified': 'modified',
+const DC_NAMESPACE = 'http://purl.org/dc/elements/1.1/';
+const CP_NAMESPACE = 'http://schemas.openxmlformats.org/package/2006/metadata/core-properties';
+const DCTERMS_NAMESPACE = 'http://purl.org/dc/terms/';
+const APP_NAMESPACES = new Set([
+  'http://schemas.openxmlformats.org/officeDocument/2006/extended-properties',
+  'http://purl.oclc.org/ooxml/officeDocument/extended-properties',
+]);
+
+const CORE_FIELD_BY_NAMESPACE: Readonly<Record<string, Readonly<Record<string, keyof DocumentProperties>>>> = {
+  [DC_NAMESPACE]: {
+    title: 'title',
+    subject: 'subject',
+    creator: 'creator',
+    description: 'description',
+  },
+  [CP_NAMESPACE]: {
+    lastModifiedBy: 'lastModifiedBy',
+    revision: 'revision',
+    keywords: 'keywords',
+    category: 'category',
+  },
+  [DCTERMS_NAMESPACE]: {
+    created: 'created',
+    modified: 'modified',
+  },
 };
 
-const APP_FIELDS: Record<string, keyof DocumentProperties> = {
+const KNOWN_METADATA_PREFIX_URIS: Readonly<Record<string, string>> = {
+  dc: DC_NAMESPACE,
+  cp: CP_NAMESPACE,
+  dcterms: DCTERMS_NAMESPACE,
+};
+
+const APP_FIELDS: Readonly<Record<string, keyof DocumentProperties>> = {
   Application: 'application',
   Template: 'template',
   Company: 'company',
@@ -78,6 +79,7 @@ const ALLOWED_IMAGE_EXTENSIONS = new Set([
   '.wmf',
 ]);
 const MAX_SVG_BYTES = 5 * 1024 * 1024;
+const MEDIA_PART = /^word\/media\/[^/]+$/;
 
 /** Recognizes an image format; callers must still sanitize SVG before exporting it. */
 export function isValidImageBytes(bytes: Uint8Array): boolean {
@@ -103,42 +105,71 @@ function rasterImageExtension(bytes: Uint8Array): string | undefined {
   return undefined;
 }
 
-export async function readDocumentProperties(data: Uint8Array | JSZip): Promise<DocumentProperties> {
-  const zip = data instanceof JSZip ? data : await loadAndValidateZip(data);
-  const core = await readPart(zip, 'docProps/core.xml');
-  const app = await readPart(zip, 'docProps/app.xml');
-
-  const properties: Record<string, string | number> = {};
-  for (const [tag, key] of Object.entries(CORE_FIELDS)) {
-    const value = readTag(core, tag);
-    if (value !== undefined) {
-      properties[key] = value;
-    }
+function parseMetadataXml(xml: string): ReturnType<DOMParser['parseFromString']> | undefined {
+  if (xml.trim() === '' || /<!DOCTYPE|<!ENTITY/i.test(xml)) {
+    return undefined;
   }
-  for (const [tag, key] of Object.entries(APP_FIELDS)) {
-    const value = readTag(app, tag);
-    if (value !== undefined) {
-      properties[key] = value;
-    }
+  let malformed = false;
+  try {
+    const parser = new DOMParser({
+      onError: () => {malformed = true;},
+    });
+    const document = parser.parseFromString(xml, 'application/xml');
+    return malformed || !document.documentElement ? undefined : document;
+  } catch {
+    return undefined;
   }
-
-  const pages = Number.parseInt(readTag(app, 'Pages') ?? '', 10);
-  if (Number.isFinite(pages) && pages > 0) {
-    properties.pages = pages;
-  }
-  return properties as DocumentProperties;
 }
 
-function areBytesEqual(a: Uint8Array, b: Uint8Array): boolean {
-  if (a.byteLength !== b.byteLength) {
-    return false;
-  }
-  for (let i = 0; i < a.byteLength; i += 1) {
-    if (a[i] !== b[i]) {
-      return false;
+export async function readDocumentProperties(
+  data: Uint8Array | DocxPackage,
+  zipOptions?: ZipValidationOptions,
+): Promise<DocumentProperties> {
+  const docx = data instanceof DocxPackage
+    ? data
+    : await loadDocxPackage(data, { ...zipOptions, entryFilter: isXmlPartName });
+  const parts = await docx.parts();
+  const core = parts.coreProperties ? await readPart(docx, parts.coreProperties) : '';
+  const app = parts.extendedProperties ? await readPart(docx, parts.extendedProperties) : '';
+
+  const properties: Record<string, string | number> = {};
+  const coreDoc = parseMetadataXml(core);
+  if (coreDoc) {
+    const elements = coreDoc.getElementsByTagName('*');
+    for (let index = 0; index < elements.length; index += 1) {
+      const element = elements.item(index);
+      if (!element?.namespaceURI || !element.localName) {continue;}
+      const key = CORE_FIELD_BY_NAMESPACE[element.namespaceURI]?.[element.localName];
+      if (!key || properties[key] !== undefined) {continue;}
+      const value = (element.textContent ?? '').trim();
+      if (value !== '') {
+        properties[key] = value;
+      }
     }
   }
-  return true;
+
+  const appDoc = parseMetadataXml(app);
+  if (appDoc) {
+    const elements = appDoc.getElementsByTagName('*');
+    for (let index = 0; index < elements.length; index += 1) {
+      const element = elements.item(index);
+      if (!element?.localName) {continue;}
+      if (element.namespaceURI && !APP_NAMESPACES.has(element.namespaceURI)) {continue;}
+      const value = (element.textContent ?? '').trim();
+      if (value === '') {continue;}
+      const key = APP_FIELDS[element.localName];
+      if (key && properties[key] === undefined) {
+        properties[key] = value;
+      } else if (element.localName === 'Pages' && properties.pages === undefined) {
+        const pages = Number.parseInt(value, 10);
+        if (Number.isFinite(pages) && pages > 0) {
+          properties.pages = pages;
+        }
+      }
+    }
+  }
+
+  return properties as DocumentProperties;
 }
 
 /**
@@ -149,9 +180,14 @@ export async function readMedia(
   data: Uint8Array,
   zipOptions?: ZipValidationOptions,
 ): Promise<MediaEntry[]> {
-  const zip = await loadAndValidateZip(data, zipOptions);
-  const names = Object.keys(zip.files)
-    .filter((name) => /^word\/media\/[^/]+$/.test(name))
+  // Only the pictures are read, so embedded objects and the like are never
+  // inflated, only bounded by the sizes they declare.
+  const docx = await loadDocxPackage(data, {
+    ...zipOptions,
+    entryFilter: (name) => isXmlPartName(name) || MEDIA_PART.test(name),
+  });
+  const names = docx.fileNames
+    .filter((name) => MEDIA_PART.test(name))
     .sort((left, right) => left.localeCompare(right, 'en', { numeric: true }));
 
   const seen = new Map<string, Uint8Array[]>();
@@ -163,12 +199,8 @@ export async function readMedia(
       continue;
     }
 
-    const file = zip.file(name);
-    if (!file || file.dir) {
-      continue;
-    }
-    const bytes = await file.async('uint8array');
-    if (bytes.byteLength === 0) {
+    const bytes = await docx.readBytes(name);
+    if (!bytes || bytes.byteLength === 0) {
       continue;
     }
 
@@ -179,7 +211,7 @@ export async function readMedia(
 
     const digest = fingerprintBytes(safeBytes);
     const bucket = seen.get(digest);
-    if (bucket && bucket.some((prev) => areBytesEqual(prev, safeBytes))) {
+    if (bucket && bucket.some((prev) => bytesEqual(prev, safeBytes))) {
       continue;
     }
     if (bucket) {
@@ -257,6 +289,82 @@ function safeSvgReference(value: string): boolean {
   return extension === (data[1]?.toLowerCase() === 'jpeg' ? '.jpg' : `.${data[1]?.toLowerCase()}`);
 }
 
+const MAX_SVG_ELEMENTS = 10_000;
+const MAX_SVG_USES = 100;
+/** How many `<use>` references may lead one through another. */
+const MAX_SVG_USE_DEPTH = 8;
+/** Elements a viewer would draw once every `<use>` is expanded. */
+const MAX_SVG_RENDERED_ELEMENTS = 100_000;
+
+type SvgElement = NonNullable<ReturnType<DOMParser['parseFromString']>['documentElement']>;
+
+/**
+ * Whether a sanitized SVG stays small once a viewer draws it. A `<use>` draws
+ * a copy of what it points at, and a few kilobytes of `<use>` pointing at
+ * groups of `<use>` draw billions of shapes — the SVG form of the billion
+ * laughs. Every element is counted with its expansions; a reference cycle,
+ * which a viewer must refuse, is reported as too deep.
+ */
+function withinSvgLimits(root: SvgElement): boolean {
+  const elements = Array.from(root.getElementsByTagName('*'));
+  if (elements.length + 1 > MAX_SVG_ELEMENTS) {return false;}
+
+  const byId = new Map<string, SvgElement>();
+  let uses = 0;
+  for (const element of [root, ...elements]) {
+    const id = element.getAttribute('id');
+    if (id && !byId.has(id)) {byId.set(id, element);}
+    if (element.localName === 'use') {uses += 1;}
+  }
+  if (uses > MAX_SVG_USES) {return false;}
+  if (uses === 0) {return true;}
+
+  const referenced = (use: SvgElement): SvgElement | undefined => {
+    const href = use.getAttribute('href') || use.getAttributeNS(XLINK_NAMESPACE, 'href') || '';
+    return href.startsWith('#') ? byId.get(href.slice(1)) : undefined;
+  };
+  interface Drawn {
+    /** Elements drawn for an element and everything under it. */
+    readonly count: number;
+    /** The longest run of references, one through another, under it. */
+    readonly height: number;
+  }
+  const drawn = new Map<SvgElement, Drawn>();
+  const measuring = new Set<SvgElement>();
+  // Undefined past a limit, or for a reference back into what is being measured.
+  // Recursion follows references only, so it is no deeper than there are uses.
+  const measure = (start: SvgElement): Drawn | undefined => {
+    const known = drawn.get(start);
+    if (known) {return known;}
+    if (measuring.has(start)) {return undefined;}
+    measuring.add(start);
+    let count = 0;
+    let height = 0;
+    const pending: SvgElement[] = [start];
+    while (pending.length > 0) {
+      const element = pending.pop();
+      if (!element) {continue;}
+      count += 1;
+      const target = element.localName === 'use' ? referenced(element) : undefined;
+      if (target) {
+        const expanded = measure(target);
+        if (!expanded) {return undefined;}
+        count += expanded.count;
+        height = Math.max(height, expanded.height + 1);
+      }
+      if (count > MAX_SVG_RENDERED_ELEMENTS || height > MAX_SVG_USE_DEPTH) {return undefined;}
+      for (let child = element.firstChild; child; child = child.nextSibling) {
+        if (child.nodeType === 1) {pending.push(child as SvgElement);}
+      }
+    }
+    measuring.delete(start);
+    const result = { count, height };
+    drawn.set(start, result);
+    return result;
+  };
+  return measure(root) !== undefined;
+}
+
 /** Strips active content and external references before an SVG is written out. */
 function sanitizeSvg(bytes: Uint8Array): Uint8Array | undefined {
   if (bytes.byteLength > MAX_SVG_BYTES) {return undefined;}
@@ -290,6 +398,10 @@ function sanitizeSvg(bytes: Uint8Array): Uint8Array | undefined {
           allowed = name === 'space' || name === 'lang';
         } else if ((!namespace || namespace === XLINK_NAMESPACE) && name === 'href') {
           allowed = safeSvgReference(value);
+          // A viewer strips the whitespace around a reference before following
+          // it. The value kept is the one judged here, so the `<use>` limits
+          // below count the same reference a viewer draws.
+          if (allowed && value !== attribute.value) {element.setAttributeNS(namespace, attribute.name, value);}
         } else if (!namespace && name === 'style') {
           allowed = safeSvgValue(value) && value.split(';').every((declaration) => {
             if (declaration.trim() === '') {return true;}
@@ -302,6 +414,7 @@ function sanitizeSvg(bytes: Uint8Array): Uint8Array | undefined {
         if (!allowed) {element.removeAttributeNode(attribute);}
       }
     }
+    if (!withinSvgLimits(root)) {return undefined;}
     return new TextEncoder().encode(new XMLSerializer().serializeToString(document));
   } catch {
     // A malformed media part must not prevent the remaining pictures being exported.
@@ -414,22 +527,87 @@ export function readingMinutes(words: number): number {
   return words === 0 ? 0 : Math.max(1, Math.round(words / 200));
 }
 
-async function readPart(zip: JSZip, name: string): Promise<string> {
-  const file = zip.file(name);
-  return file ? file.async('text') : '';
+async function readPart(docx: DocxPackage, name: string): Promise<string> {
+  return (await docx.readText(name)) ?? '';
+}
+
+/** Extracts character data from an XML slice, preserving CDATA verbatim and skipping comments/tags. */
+function extractXmlText(slice: string): string {
+  const parts: string[] = [];
+  let cursor = 0;
+  while (cursor < slice.length) {
+    const start = slice.indexOf('<', cursor);
+    if (start < 0) {
+      parts.push(decodeEntities(slice.slice(cursor)));
+      break;
+    }
+    if (start > cursor) {
+      parts.push(decodeEntities(slice.slice(cursor, start)));
+    }
+    if (slice.startsWith('<![CDATA[', start)) {
+      const end = slice.indexOf(']]>', start + 9);
+      if (end < 0) {
+        parts.push(slice.slice(start + 9));
+        break;
+      }
+      parts.push(slice.slice(start + 9, end));
+      cursor = end + 3;
+      continue;
+    }
+    if (slice.startsWith('<!--', start)) {
+      const end = slice.indexOf('-->', start + 4);
+      cursor = end < 0 ? slice.length : end + 3;
+      continue;
+    }
+    let quote = '';
+    let end = -1;
+    for (let index = start + 1; index < slice.length; index += 1) {
+      const ch = slice[index];
+      if (quote !== '') {
+        if (ch === quote) {quote = '';}
+      } else if (ch === '"' || ch === "'") {
+        quote = ch;
+      } else if (ch === '>') {
+        end = index;
+        break;
+      }
+    }
+    if (end < 0) {break;}
+    cursor = end + 1;
+  }
+  return parts.join('');
 }
 
 /** The text of the first `<tag>` element, or undefined when it is absent or empty. */
 export function readTag(xml: string, tag: string): string | undefined {
+  const colon = tag.indexOf(':');
+  const requestedPrefix = colon < 0 ? '' : tag.slice(0, colon);
+  const requestedLocal = colon < 0 ? tag : tag.slice(colon + 1);
+  const expectedNamespace = requestedPrefix !== '' ? KNOWN_METADATA_PREFIX_URIS[requestedPrefix] : undefined;
+
+  const matches = (token: { name: string; localName: string; namespaceURI: string | undefined }): boolean => {
+    if (token.localName !== requestedLocal) {return false;}
+    if (expectedNamespace !== undefined) {
+      if (token.namespaceURI !== undefined) {
+        return token.namespaceURI === expectedNamespace;
+      }
+      return token.name === tag;
+    }
+    if (requestedPrefix === '') {
+      return token.namespaceURI === undefined || APP_NAMESPACES.has(token.namespaceURI);
+    }
+    return token.name === tag;
+  };
+
   let depth = 0;
   let contentStart = -1;
-  for (const token of scanXmlTags(xml)) {
-    if (token.name !== tag) {continue;}
+  for (const token of scanScopedXmlTags(xml)) {
+    if (!matches(token)) {continue;}
     if (token.closing) {
       if (depth > 0) {
         depth -= 1;
         if (depth === 0) {
-          const value = decodeEntities(xml.slice(contentStart, token.start)).trim();
+          const value = extractXmlText(xml.slice(contentStart, token.start)).trim();
           return value === '' ? undefined : value;
         }
       }

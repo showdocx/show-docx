@@ -24,6 +24,8 @@ async function fixture(name: string): Promise<Uint8Array> {
   return new Uint8Array(await readFile(path.join(FIXTURES, name)));
 }
 
+const ISO_TIMESTAMP = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/;
+
 describe('What a document says about itself', () => {
   it('reads the properties a package states', async () => {
     const properties = await readDocumentProperties(await fixture('simple.docx'));
@@ -31,7 +33,8 @@ describe('What a document says about itself', () => {
     assert.equal(properties.title, 'ShowDocx sample document');
     assert.equal(properties.creator, 'ShowDocx');
     assert.equal(properties.revision, '1');
-    assert.ok(properties.created?.startsWith('2026-'));
+    assert.match(properties.created ?? '', ISO_TIMESTAMP);
+    assert.ok(!Number.isNaN(Date.parse(properties.created ?? '')));
   });
 
   it('leaves out what a document does not state', async () => {
@@ -44,13 +47,58 @@ describe('What a document says about itself', () => {
   });
 
   it('reads a package with no property parts without failing', async () => {
-    assert.deepEqual(await readDocumentProperties(await fixture('empty.docx')), {
-      creator: 'Un-named',
-      lastModifiedBy: 'Un-named',
-      revision: '1',
-      created: (await readDocumentProperties(await fixture('empty.docx'))).created,
-      modified: (await readDocumentProperties(await fixture('empty.docx'))).modified,
-    });
+    const zip = await JSZip.loadAsync(await fixture('empty.docx'));
+    for (const name of Object.keys(zip.files)) {
+      if (name.toLowerCase().startsWith('docprops/')) {
+        zip.remove(name);
+      }
+    }
+    const withoutProperties = await zip.generateAsync({ type: 'uint8array', compression: 'DEFLATE' });
+    assert.deepEqual(await readDocumentProperties(withoutProperties), {});
+
+    const emptyProperties = await readDocumentProperties(await fixture('empty.docx'));
+    assert.equal(emptyProperties.creator, 'Un-named');
+    assert.equal(emptyProperties.lastModifiedBy, 'Un-named');
+    assert.equal(emptyProperties.revision, '1');
+    assert.match(emptyProperties.created ?? '', ISO_TIMESTAMP);
+    assert.match(emptyProperties.modified ?? '', ISO_TIMESTAMP);
+  });
+
+  it('reads metadata with custom prefixes, default xmlns, CDATA, and .rels-redirected paths', async () => {
+    const RELS_NS = 'http://schemas.openxmlformats.org/package/2006/relationships';
+    const zip = await JSZip.loadAsync(await fixture('empty.docx'));
+    zip.remove('docProps/core.xml');
+    zip.remove('docProps/app.xml');
+    zip.file('_rels/.rels', `<?xml version="1.0" encoding="UTF-8"?>`
+      + `<Relationships xmlns="${RELS_NS}">`
+      + '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/>'
+      + '<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/package/2006/relationships/metadata/core-properties" Target="meta/core.xml"/>'
+      + '<Relationship Id="rId3" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/extended-properties" Target="meta/app.xml"/>'
+      + '</Relationships>');
+    zip.file('meta/core.xml', '<?xml version="1.0" encoding="UTF-8"?>'
+      + '<p:coreProperties xmlns:p="http://schemas.openxmlformats.org/package/2006/metadata/core-properties" '
+      + 'xmlns:x="http://purl.org/dc/elements/1.1/" xmlns:t="http://purl.org/dc/terms/">'
+      + '<x:title><![CDATA[Q4 <Draft> & Review]]></x:title>'
+      + '<x:creator>Custom Prefix Author</x:creator>'
+      + '<p:revision>7</p:revision>'
+      + '<t:created>2026-05-01T00:00:00Z</t:created>'
+      + '</p:coreProperties>');
+    zip.file('meta/app.xml', '<?xml version="1.0" encoding="UTF-8"?>'
+      + '<Properties xmlns="http://schemas.openxmlformats.org/officeDocument/2006/extended-properties">'
+      + '<Application><![CDATA[Word & Co]]></Application>'
+      + '<Company>Acme</Company>'
+      + '<Pages>12</Pages>'
+      + '</Properties>');
+    const data = await zip.generateAsync({ type: 'uint8array', compression: 'DEFLATE' });
+
+    const properties = await readDocumentProperties(data);
+    assert.equal(properties.title, 'Q4 <Draft> & Review');
+    assert.equal(properties.creator, 'Custom Prefix Author');
+    assert.equal(properties.revision, '7');
+    assert.equal(properties.created, '2026-05-01T00:00:00Z');
+    assert.equal(properties.application, 'Word & Co');
+    assert.equal(properties.company, 'Acme');
+    assert.equal(properties.pages, 12);
   });
 });
 describe('Reading a single XML tag', () => {
@@ -67,6 +115,22 @@ describe('Reading a single XML tag', () => {
 
   it('decodes what the XML escaped', () => {
     assert.equal(readTag('<dc:creator>Ben &amp; Jerry</dc:creator>', 'dc:creator'), 'Ben & Jerry');
+  });
+
+  it('unwraps CDATA sections and resolves custom or default namespaces', () => {
+    assert.equal(readTag('<dc:title><![CDATA[Alpha & <Beta>]]></dc:title>', 'dc:title'), 'Alpha & <Beta>');
+    assert.equal(
+      readTag('<dc:title>Left &amp; <![CDATA[Right & <Raw>]]><!-- ignored --></dc:title>', 'dc:title'),
+      'Left & Right & <Raw>',
+    );
+    assert.equal(
+      readTag('<root xmlns:x="http://purl.org/dc/elements/1.1/"><x:title><![CDATA[Custom NS]]></x:title></root>', 'dc:title'),
+      'Custom NS',
+    );
+    assert.equal(
+      readTag('<root xmlns="http://purl.org/dc/elements/1.1/"><title>Default NS</title></root>', 'dc:title'),
+      'Default NS',
+    );
   });
 
   it('reports an absent or empty element as nothing', () => {
@@ -184,6 +248,62 @@ describe('Images stored in a document', () => {
     const payload = Buffer.from(svg('<script>alert(1)</script>')).toString('base64');
     const document = await exportedSvg(`<image l:href="data:image/png;base64,${payload}"/>`);
     assert.equal(document.getElementsByTagName('image').item(0)?.hasAttributeNS(xlinkNamespace, 'href'), false);
+  });
+
+  it('refuses an SVG whose <use> references multiply into more than a viewer can draw', () => {
+    const encode = (content: string): Uint8Array => new TextEncoder().encode(svg(content));
+    // Ten levels of ten references each: a few kilobytes that draw ten billion paths.
+    let laughs = '<path id="l0" d="M0 0"/>';
+    for (let level = 1; level <= 10; level += 1) {
+      laughs += `<g id="l${level}">${`<use l:href="#l${level - 1}"/>`.repeat(10)}</g>`;
+    }
+    assert.equal(isValidImageBytes(encode(`<defs>${laughs}</defs><use l:href="#l10"/>`)), false);
+
+    // Within the depth limit but past the drawn total: 3 x 3 levels of 30 = 27,000 copies of 30.
+    let wide = '<path id="w0" d="M0 0"/>';
+    for (let level = 1; level <= 3; level += 1) {
+      wide += `<g id="w${level}">${`<use href="#w${level - 1}"/>`.repeat(30)}</g>`;
+    }
+    assert.equal(isValidImageBytes(encode(wide)), true);
+    wide += `<g id="w4">${'<use href="#w3"/>'.repeat(5)}</g>`;
+    assert.equal(isValidImageBytes(encode(wide)), false);
+
+    // A chain one link too deep, a reference cycle, and too many references.
+    const chain = (links: number): string => {
+      let content = '<path id="c0" d="M0 0"/>';
+      for (let link = 1; link <= links; link += 1) {content += `<g id="c${link}"><use href="#c${link - 1}"/></g>`;}
+      return content;
+    };
+    assert.equal(isValidImageBytes(encode(chain(8))), true);
+    assert.equal(isValidImageBytes(encode(`${chain(8)}<use href="#c8"/>`)), false);
+    assert.equal(isValidImageBytes(encode('<g id="a"><use href="#b"/></g><g id="b"><use href="#a"/></g>')), false);
+    assert.equal(isValidImageBytes(encode('<path id="p" d="M0 0"/>' + '<use href="#p"/>'.repeat(101))), false);
+    assert.equal(isValidImageBytes(encode('<path id="p" d="M0 0"/>' + '<use href="#p"/>'.repeat(100))), true);
+  });
+
+  it('counts a <use> reference padded with whitespace as the reference a viewer follows', async () => {
+    const encode = (content: string): Uint8Array => new TextEncoder().encode(svg(content));
+    for (const [open, close] of [[' ', ' '], ['&#9;', ''], ['&#10;&#13;', '&#32;'], ['', '&#xA0;'], ['&#xFEFF;', '']] as const) {
+      let laughs = '<path id="l0" d="M0 0"/>';
+      for (let level = 1; level <= 10; level += 1) {
+        laughs += `<g id="l${level}">${`<use l:href="${open}#l${level - 1}${close}"/>`.repeat(10)}</g>`;
+      }
+      assert.equal(isValidImageBytes(encode(`<defs>${laughs}</defs><use href="${open}#l10${close}"/>`)), false, open + close);
+      const cycle = `<g id="a"><use href="${open}#b${close}"/></g><g id="b"><use l:href="${open}#a${close}"/></g>`;
+      assert.equal(isValidImageBytes(encode(cycle)), false, open + close);
+    }
+
+    // The reference written out is the one judged, without the padding.
+    const document = await exportedSvg('<path id="shape" d="M0 0"/><use l:href=" #shape&#9;"/><use href="&#10;#shape "/>');
+    const uses = document.getElementsByTagName('use');
+    assert.equal(uses.item(0)?.getAttributeNS(xlinkNamespace, 'href'), '#shape');
+    assert.equal(uses.item(1)?.getAttribute('href'), '#shape');
+  });
+
+  it('refuses an SVG of more elements than a picture needs', () => {
+    const encode = (content: string): Uint8Array => new TextEncoder().encode(svg(content));
+    assert.equal(isValidImageBytes(encode('<rect/>'.repeat(9_999))), true);
+    assert.equal(isValidImageBytes(encode('<rect/>'.repeat(10_000))), false);
   });
 
   it('skips each malformed SVG independently and continues exporting good media', async () => {

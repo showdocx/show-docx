@@ -25,7 +25,7 @@ export class DocumentStatusBar {
       this.item.hide();
       return;
     }
-    this.item.text = `$(file-word) ${describeDocument(stats)}`;
+    this.item.text = `$(file) ${describeDocument(stats)}`;
     this.item.tooltip = 'ShowDocx: show document properties';
     this.item.show();
   }

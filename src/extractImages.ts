@@ -4,6 +4,8 @@ import { freeName, imageName, readMedia } from './text/documentFacts';
 import { stripDocumentExtension } from '../shared/documentExtensions';
 import { getLog } from './log';
 import type { ZipValidationOptions } from './docxLoader';
+import { forNotification } from './utils/forNotification';
+import { isUriContained } from './utils/uriContainment';
 
 /**
  * Writes the images out of a document to a folder.
@@ -16,6 +18,8 @@ import type { ZipValidationOptions } from './docxLoader';
 export interface ExtractImagesHost {
   read(uri: vscode.Uri): Promise<Uint8Array>;
   zipValidationOptions?(): ZipValidationOptions;
+  /** Whether writing `file` stays inside `folder`. Defaults to following links on disk. */
+  isContained?(file: vscode.Uri, folder: vscode.Uri): Promise<boolean>;
 }
 
 export async function extractImages(
@@ -30,10 +34,11 @@ export async function extractImages(
   }
 
   const name = path.basename(source.path);
+  const safeName = forNotification(name);
   try {
     const media = await readMedia(await host.read(source), host.zipValidationOptions?.());
     if (media.length === 0) {
-      void vscode.window.showInformationMessage(`ShowDocx: ${name} contains no valid images.`);
+      void vscode.window.showInformationMessage(`ShowDocx: ${safeName} contains no valid images.`);
       return;
     }
 
@@ -63,7 +68,7 @@ export async function extractImages(
     if (clashes.length > 0) {
       const count = clashes.length;
       const choice = await vscode.window.showWarningMessage(
-        `${count} of these image${count === 1 ? '' : 's'} already exist${count === 1 ? 's' : ''} in ${path.basename(target.path)}.`,
+        `${count} of these images already exist${count === 1 ? 's' : ''} in ${forNotification(path.basename(target.path))}.`,
         {
           modal: true,
           detail: 'Replace them, or keep both by giving the new images numbered names.',
@@ -77,7 +82,9 @@ export async function extractImages(
       keepBoth = choice === 'Keep Both';
     }
 
+    const isContained = host.isContained ?? isUriContained;
     const written: vscode.Uri[] = [];
+    let refused = 0;
     for (const [index, entry] of media.entries()) {
       const planned = names[index] ?? imageName(base, index, media.length, entry.name);
       const name = keepBoth
@@ -85,22 +92,45 @@ export async function extractImages(
         : planned;
       inFolder.add(name.toLowerCase());
       const file = vscode.Uri.joinPath(target, name);
+      // A name already in the folder may be a link, dangling or not, to a file
+      // somewhere else. Writing through it would replace that file instead.
+      if (!(await isContained(file, target))) {
+        getLog().warn(`Not extracting ${name}: it is a link that leads outside ${target.fsPath}.`);
+        refused += 1;
+        continue;
+      }
       await vscode.workspace.fs.writeFile(file, entry.bytes);
       written.push(file);
     }
 
     getLog().info(`Extracted ${written.length} valid image(s) from ${name} to ${target.fsPath}.`);
-    void vscode.window.showInformationMessage(
-      `ShowDocx extracted ${written.length} valid image${written.length === 1 ? '' : 's'} from ${name}.`,
-      'Show Folder',
+    if (refused > 0) {
+      void vscode.window.showWarningMessage(
+        `ShowDocx skipped ${refused} image${refused === 1 ? '' : 's'}: the folder holds a link under that name that leads outside it. See the ShowDocx log.`,
+      );
+    }
+    if (written.length === 0) {
+      return;
+    }
+    void Promise.resolve(
+      vscode.window.showInformationMessage(
+        `ShowDocx extracted ${written.length} valid image${written.length === 1 ? '' : 's'} from ${safeName}.`,
+        'Show Folder',
+      ),
     ).then((choice) => {
       if (choice === 'Show Folder') {
-        void vscode.commands.executeCommand('revealFileInOS', written[0] ?? target);
+        void Promise.resolve(
+          vscode.commands.executeCommand('revealFileInOS', written[0] ?? target),
+        ).catch((error: unknown) => {
+          getLog().warn(`Revealing extracted images for ${name} failed.`, error);
+        });
       }
+    }).catch((error: unknown) => {
+      getLog().warn(`Showing image extraction notification for ${name} failed.`, error);
     });
   } catch (error: unknown) {
     getLog().error(`Extracting images from ${name} failed.`, error);
-    void vscode.window.showErrorMessage(`ShowDocx: could not extract images from ${name}.`);
+    void vscode.window.showErrorMessage(`ShowDocx: could not extract images from ${safeName}.`);
   }
 }
 

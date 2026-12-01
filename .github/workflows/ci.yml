@@ -4,6 +4,8 @@ on:
   push:
     branches: ['**']
   pull_request:
+  # release.yml runs the same checks before it packages anything.
+  workflow_call:
 
 permissions:
   contents: read
@@ -29,13 +31,35 @@ jobs:
 
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: 20
+          node-version-file: .nvmrc
           cache: npm
 
       - run: npm ci
+
+      # THIRD-PARTY-NOTICES.md is generated from the esbuild metafiles, so a
+      # dependency change that alters what ships must regenerate it.
+      - name: Third-party notices are current
+        if: runner.os == 'Linux'
+        run: npm run verify:notices
+
+      # The version being released needs a dated CHANGELOG.md section.
+      - name: CHANGELOG documents this version
+        if: runner.os == 'Linux'
+        run: npm run verify:changelog
+
+      # The README's command and setting tables must match package.json.
+      - run: npm run verify:docs
       - run: npm run lint
       - run: npm run check-types
-      - run: npm run test:unit
+
+      # Linux also measures coverage; the threshold lives in .c8rc.json.
+      - name: Unit tests
+        if: runner.os != 'Linux'
+        run: npm run test:unit
+
+      - name: Unit tests with coverage
+        if: runner.os == 'Linux'
+        run: npm run test:coverage
 
       - name: Extension Host tests (Linux)
         if: runner.os == 'Linux'
@@ -54,12 +78,30 @@ jobs:
         if: runner.os == 'Windows'
         run: npm run test:integration
 
+      - name: Extension Host tests in Restricted Mode (Windows)
+        if: runner.os == 'Windows'
+        run: npm run test:restricted
+
       - name: Extension Host tests (macOS)
         if: runner.os == 'macOS'
         run: npm run test:integration
 
+      # run-tests.mjs copies the Extension Host logs into test-results/ when CI
+      # is set, because the VS Code user-data directory is deleted afterwards.
+      - name: Upload test results
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: test-results-${{ matrix.os }}
+          path: test-results/
+          if-no-files-found: ignore
+          retention-days: 7
+
   webview-and-package:
     name: Webview and VSIX
+    # The Extension Host and unit tests already ran above; this job adds the
+    # browser tests and builds the VSIX once, without running them again.
+    needs: build-and-test
     runs-on: ubuntu-latest
     timeout-minutes: 30
 
@@ -70,7 +112,7 @@ jobs:
 
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: 20
+          node-version-file: .nvmrc
           cache: npm
 
       - run: npm ci
@@ -79,9 +121,10 @@ jobs:
       # worth blocking a release for.
       - run: npm audit --audit-level=high --omit=dev
       - run: npx playwright install --with-deps chromium
-      # vsce runs vscode:prepublish, which runs the full verify suite — including
-      # the Extension Host tests, hence xvfb.
-      - run: xvfb-run -a npm run package
+      - run: npm run test:webview
+      # vsce runs vscode:prepublish (one build, no tests), then the package
+      # contents are checked against the finished dist/ and VSIX.
+      - run: npm run package:vsix
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -89,3 +132,13 @@ jobs:
           path: show-docx-*.vsix
           if-no-files-found: error
           retention-days: 14
+
+      # Playwright keeps a trace and a screenshot of every failed test here.
+      - name: Upload Playwright results
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: playwright-results
+          path: test-results/
+          if-no-files-found: ignore
+          retention-days: 7

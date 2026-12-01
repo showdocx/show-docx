@@ -32,6 +32,8 @@ export interface SearchHit {
   readonly line: number;
   readonly column: number;
   readonly text: string;
+  /** Zero-based occurrence index of this match within the document. */
+  readonly matchIndex: number;
 }
 
 interface CacheEntry {
@@ -65,8 +67,14 @@ export interface DocumentTextIndexOptions {
 export class DocumentTextIndex {
   /** In order of use, least recent first, so the oldest is evicted first. */
   private readonly cache = new Map<string, CacheEntry>();
-  /** Only the newest non-invalidated request may populate the cache. */
-  private readonly pending = new Map<string, object>();
+  /**
+   * The read under way for each file. Typing runs a search per pause, and each
+   * would otherwise open the same large document again in parallel; a second
+   * search waits for the first one's read instead. Only the read still listed
+   * here when it finishes may populate the cache: `forget` and `clear` drop it,
+   * so a read of a version since changed never lands.
+   */
+  private readonly inFlight = new Map<string, Promise<string>>();
   private cachedCharacters = 0;
   private readonly maxFileSize: () => number;
   private readonly maxCachedCharacters: number;
@@ -79,40 +87,47 @@ export class DocumentTextIndex {
     this.maxCachedCharacters = options.maxCachedCharacters ?? DEFAULT_CACHE_CHARACTERS;
   }
 
-  public async textOf(uri: vscode.Uri): Promise<string> {
+  public textOf(uri: vscode.Uri): Promise<string> {
     const key = uri.toString();
-    const request = {};
-    this.pending.set(key, request);
-    try {
-      const stat = await this.fs.stat(uri);
-      const maxSize = this.maxFileSize();
-      if (stat.size > maxSize) {
-        throw new DocxFileTooLargeError(stat.size, maxSize);
-      }
-      const stamp = `${stat.ctime}:${stat.mtime}:${stat.size}`;
-      const cacheable = Number.isFinite(stat.mtime) && stat.mtime > 0;
-      const cached = this.cache.get(key);
-      if (cacheable && cached?.stamp === stamp) {
-        this.touch(key);
-        return cached.text;
-      }
-
-      const data = validateDocxBytes(await this.fs.readFile(uri), maxSize);
-      const text = await extractSearchText(data, {}, zipValidationOptionsFor(maxSize));
-      if (cacheable && this.pending.get(key) === request) {
-        this.store(key, { stamp, text });
-      }
-      return text;
-    } finally {
-      if (this.pending.get(key) === request) {
-        this.pending.delete(key);
-      }
+    const running = this.inFlight.get(key);
+    if (running) {
+      return running;
     }
+    const request: Promise<string> = this.read(uri, key, () => this.inFlight.get(key) === request)
+      .finally(() => {
+        if (this.inFlight.get(key) === request) {
+          this.inFlight.delete(key);
+        }
+      });
+    this.inFlight.set(key, request);
+    return request;
+  }
+
+  private async read(uri: vscode.Uri, key: string, isCurrent: () => boolean): Promise<string> {
+    const stat = await this.fs.stat(uri);
+    const maxSize = this.maxFileSize();
+    if (stat.size > maxSize) {
+      throw new DocxFileTooLargeError(stat.size, maxSize);
+    }
+    const stamp = `${stat.ctime}:${stat.mtime}:${stat.size}`;
+    const cacheable = Number.isFinite(stat.mtime) && stat.mtime > 0;
+    const cached = this.cache.get(key);
+    if (cacheable && cached?.stamp === stamp) {
+      this.touch(key);
+      return cached.text;
+    }
+
+    const data = validateDocxBytes(await this.fs.readFile(uri), maxSize);
+    const text = await extractSearchText(data, {}, zipValidationOptionsFor(maxSize));
+    if (cacheable && isCurrent()) {
+      this.store(key, { stamp, text });
+    }
+    return text;
   }
 
   public forget(uri: vscode.Uri): void {
     const key = uri.toString();
-    this.pending.delete(key);
+    this.inFlight.delete(key);
     const entry = this.cache.get(key);
     if (entry) {
       this.cache.delete(key);
@@ -121,7 +136,7 @@ export class DocumentTextIndex {
   }
 
   public clear(): void {
-    this.pending.clear();
+    this.inFlight.clear();
     this.cache.clear();
     this.cachedCharacters = 0;
   }
@@ -190,17 +205,35 @@ export async function searchDocuments(
     try {
       text = await index.textOf(uri);
     } catch (error: unknown) {
+      if (token?.isCancellationRequested) {
+        return { hits, truncated, failures };
+      }
       // One unreadable document must not end the search over the others.
       getLog().warn(`Could not read ${path.basename(uri.path)} while searching.`, error);
       failures += 1;
       continue;
     }
+    // A read can take long enough for the reader to have typed something else.
+    // Its text is cached for the next search; this one stops here.
+    if (token?.isCancellationRequested) {
+      return { hits, truncated, failures };
+    }
 
     const perFile = Math.min(MAX_RESULTS_PER_FILE, MAX_RESULTS - hits.length);
     const found = findMatches(text, query, perFile);
     truncated = truncated || found.truncated;
-    for (const match of found.matches) {
-      hits.push({ uri, line: match.line, column: match.column, text: match.text });
+    for (let matchIndex = 0; matchIndex < found.matches.length; matchIndex += 1) {
+      const match = found.matches[matchIndex];
+      if (!match) {
+        continue;
+      }
+      hits.push({
+        uri,
+        line: match.line,
+        column: match.column,
+        text: match.text,
+        matchIndex,
+      });
     }
   }
 
@@ -251,7 +284,11 @@ export function showWorkspaceSearch(index: DocumentTextIndex, initialQuery?: str
           '**/' + SEARCH_FILENAME_PATTERN,
           getWorkspaceExcludePattern(),
           MAX_WORKSPACE_DOCUMENTS + 1,
+          tokenSource.token,
         );
+        if (current !== generation || tokenSource.token.isCancellationRequested) {
+          return;
+        }
         const documentsTruncated = files.length > MAX_WORKSPACE_DOCUMENTS;
         const searchableFiles = files.slice(0, MAX_WORKSPACE_DOCUMENTS);
         const outcome = await searchDocuments(searchableFiles, query, index, tokenSource.token);
@@ -286,7 +323,9 @@ export function showWorkspaceSearch(index: DocumentTextIndex, initialQuery?: str
       // results the reader is still looking at.
       return;
     }
-    void openAtHit(hit, picker.value);
+    void openAtHit(hit, picker.value).catch((error: unknown) => {
+      getLog().error(`Opening ${path.basename(hit.uri.path)} from workspace search failed.`, error);
+    });
     picker.hide();
   });
 
@@ -364,9 +403,13 @@ function toItems(
   return items;
 }
 
-async function openAtHit(hit: SearchHit, query: string): Promise<void> {
+export async function openAtHit(hit: SearchHit, query: string): Promise<void> {
   await vscode.commands.executeCommand('vscode.openWith', hit.uri, 'showDocx.docxViewer');
   // The viewer takes over from here: the same in-document search the reader
-  // would have opened themselves, already carrying the query.
-  await vscode.commands.executeCommand('showDocx.searchFor', query);
+  // would have opened themselves, already carrying the query and match index.
+  await vscode.commands.executeCommand('showDocx.searchFor', query, {
+    uri: hit.uri,
+    matchIndex: hit.matchIndex,
+    line: hit.line,
+  });
 }

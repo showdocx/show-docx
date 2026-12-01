@@ -3,6 +3,11 @@
   "compilerOptions": {
     "module": "CommonJS",
     "moduleResolution": "Node",
+    "lib": [
+      "ES2022",
+      "DOM",
+      "DOM.Iterable"
+    ],
     "outDir": "dist-test",
     "rootDir": ".",
     "sourceMap": true,
@@ -13,7 +18,10 @@
     "src/**/*.ts",
     "test/**/*.ts",
     "shared/**/*.ts",
+    "webview-src/comments.ts",
+    "webview-src/contextMenu.ts",
     "webview-src/exportDocument.ts",
+    "webview-src/outline.ts",
     "webview-src/propertyRows.ts"
   ]
 }

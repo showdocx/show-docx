@@ -1,8 +1,21 @@
 import * as path from 'node:path';
 import * as vscode from 'vscode';
-import { buildPrompt, toMessageTexts } from './chatPrompt';
+import {
+  MAX_DOCUMENT_CHARACTERS,
+  buildPrompt,
+  formatDocumentAnnotations,
+  toMessageTexts,
+} from './chatPrompt';
+import {
+  createChatMarkdownSanitizer,
+  escapeMarkdownInline,
+  sanitizeDocumentName,
+} from './lmBoundary';
 import { convertDocxToText } from '../text/docxText';
+import { readDocumentStructure } from '../text/documentStructure';
+import type { DocumentStructure } from '../text/documentStructure';
 import { getLog } from '../log';
+import { loadDocxPackage } from '../docxLoader';
 import type { ZipValidationOptions } from '../docxLoader';
 
 /**
@@ -141,24 +154,50 @@ async function answer(
     return;
   }
 
-  const name = path.basename(uri.path);
+  const name = sanitizeDocumentName(path.basename(uri.path)) || 'document';
+  const safeMarkdownName = escapeMarkdownInline(name);
   stream.reference?.(uri);
   stream.progress?.(`Reading ${name}...`);
 
-  let text: string;
+  let converted: string;
+  let structure: DocumentStructure | undefined;
   try {
-    const { text: converted } = await convertDocxToText(await host.read(uri), {
+    if (token.isCancellationRequested) {
+      return;
+    }
+    const data = await host.read(uri);
+    if (token.isCancellationRequested) {
+      return;
+    }
+    // One validated package serves both the text and the annotations, under
+    // the same limits, rather than the archive being opened once for each.
+    const docx = await loadDocxPackage(data, host.zipValidationOptions?.());
+    if (token.isCancellationRequested) {
+      return;
+    }
+    ({ text: converted } = await convertDocxToText(docx, {
       stableOrderedNumbers: false,
-    }, host.zipValidationOptions?.());
-    text = converted;
+    }));
+    if (token.isCancellationRequested) {
+      return;
+    }
+    try {
+      structure = await readDocumentStructure(docx);
+    } catch (error: unknown) {
+      getLog().warn(`Reading annotations from ${name} for the chat participant failed.`, error);
+    }
   } catch (error: unknown) {
     getLog().error(`Reading ${name} for the chat participant failed.`, error);
-    stream.markdown(`I could not read **${name}**. The ShowDocx log has the details.`);
+    stream.markdown(`I could not read **${safeMarkdownName}**. The ShowDocx log has the details.`);
     return;
   }
 
-  if (text.trim() === '') {
-    stream.markdown(`**${name}** has no readable text in it.`);
+  if (token.isCancellationRequested) {
+    return;
+  }
+
+  if (converted.trim() === '' && formatDocumentAnnotations(structure) === '') {
+    stream.markdown(`**${safeMarkdownName}** has no readable text in it.`);
     return;
   }
 
@@ -170,9 +209,13 @@ async function answer(
     return;
   }
 
-  const prompt = buildPrompt(name, text, request.prompt);
+  if (token.isCancellationRequested) {
+    return;
+  }
+
+  const prompt = buildPrompt(name, converted, request.prompt, MAX_DOCUMENT_CHARACTERS, structure);
   if (prompt.truncated) {
-    stream.markdown(`*${name} is long, so I read the first part of it.*\n\n`);
+    stream.markdown(`*${safeMarkdownName} is long, so I read the first part of it.*\n\n`);
   }
 
   try {
@@ -181,11 +224,21 @@ async function answer(
       {},
       token,
     );
+    const sanitizer = createChatMarkdownSanitizer();
     for await (const fragment of response.text) {
       if (token.isCancellationRequested) {
         return;
       }
-      stream.markdown(fragment);
+      const safe = sanitizer.push(fragment);
+      if (safe !== '') {
+        stream.markdown(safe);
+      }
+    }
+    if (!token.isCancellationRequested) {
+      const tail = sanitizer.flush();
+      if (tail !== '') {
+        stream.markdown(tail);
+      }
     }
   } catch (error: unknown) {
     getLog().error('The chat request failed.', error);

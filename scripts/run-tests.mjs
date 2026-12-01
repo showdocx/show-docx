@@ -1,7 +1,7 @@
 import { downloadAndUnzipVSCode, runTests } from '@vscode/test-electron';
 import { spawn } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { cp, mkdir, mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -13,7 +13,11 @@ const restricted = process.argv.includes('--restricted');
 // so the version engines promises can be tested.
 const version = process.argv.find((argument) => argument.startsWith('--vscode='))?.slice('--vscode='.length);
 const testDataDirectory = await mkdtemp(join(tmpdir(), 'showdocx-vscode-test-'));
-const installedCode = process.platform === 'win32' && process.env.LOCALAPPDATA
+// The pinned test runtime in .vscode-test/ is used on every platform so a local
+// run matches CI. SHOWDOCX_USE_LOCAL_VSCODE=1 opts in to the installed VS Code
+// on Windows, which is faster to start but whatever version happens to be there.
+const useLocalCode = process.env.SHOWDOCX_USE_LOCAL_VSCODE === '1';
+const installedCode = useLocalCode && process.platform === 'win32' && process.env.LOCALAPPDATA
   ? join(process.env.LOCALAPPDATA, 'Programs', 'Microsoft VS Code', 'Code.exe')
   : undefined;
 
@@ -34,6 +38,7 @@ async function executable() {
     return downloadAndUnzipVSCode({ version });
   }
   if (installedCode && existsSync(installedCode)) {
+    console.log(`Using the locally installed VS Code at ${installedCode} (SHOWDOCX_USE_LOCAL_VSCODE=1).`);
     return installedCode;
   }
   return downloadAndUnzipVSCode({});
@@ -85,5 +90,16 @@ try {
   console.error(error);
   process.exitCode = 1;
 } finally {
+  // CI uploads test-results/ when a job fails; keep the Extension Host logs
+  // there, because the user-data directory is deleted below.
+  if (process.env.CI) {
+    const logsTarget = join(repositoryRoot, 'test-results', 'extension-host', restricted ? 'restricted' : (version ?? 'default'));
+    try {
+      await mkdir(logsTarget, { recursive: true });
+      await cp(join(testDataDirectory, 'user-data', 'logs'), logsTarget, { recursive: true });
+    } catch {
+      // No logs were written, for instance because VS Code never started.
+    }
+  }
   await rm(testDataDirectory, { recursive: true, force: true, maxRetries: 10, retryDelay: 250 });
 }

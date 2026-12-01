@@ -80,17 +80,21 @@ describe('Remembering where a document was left', () => {
   });
 
   it('counts opening a document again as recent', async () => {
-    const store = new DocumentStateStore(memento());
+    const state = memento();
+    const store = new DocumentStateStore(state);
     await store.set('file:///first.docx', READING);
 
-    for (let index = 0; index < MAX_REMEMBERED_DOCUMENTS - 1; index += 1) {
+    for (let index = 0; index < MAX_REMEMBERED_DOCUMENTS + 10; index += 1) {
       await store.set(`file:///filler-${index}.docx`, READING);
       if (index === 40) {
         await store.set('file:///first.docx', READING);
       }
     }
 
-    assert.ok(store.get('file:///first.docx'), 'a document read again should survive');
+    const entries = (state.value as { entries: unknown[] }).entries;
+    assert.equal(entries.length, MAX_REMEMBERED_DOCUMENTS);
+    assert.equal(store.get('file:///filler-0.docx'), undefined, 'oldest untouched filler should be evicted');
+    assert.ok(store.get('file:///first.docx'), 'a document read again should survive eviction');
   });
 
   it('can be emptied', async () => {

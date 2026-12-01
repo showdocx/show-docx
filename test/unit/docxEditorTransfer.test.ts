@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import * as path from 'node:path';
 import { runInNewContext } from 'node:vm';
 import { describe, it } from 'mocha';
-import { DEFAULT_CHUNK_SIZE, splitIntoChunks } from '../../src/utils/chunks';
+import * as documentTransfer from '../../src/editor/documentTransfer';
 
 interface Entry {
   disposed: boolean;
@@ -36,19 +36,20 @@ function sender(
   const dependencies: Record<string, unknown> = {
     'node:path': path,
     './docxLoader': {
-      loadAndValidateZip: validate,
+      loadDocxPackage: validate,
       zipValidationOptionsFor: () => ({}),
     },
     './text/docxText': { makeVisibleDocxBytes: prepare },
-    './utils/chunks': { DEFAULT_CHUNK_SIZE, splitIntoChunks },
+    './editor/documentTransfer': documentTransfer,
   };
-  runInNewContext(readFileSync(path.resolve('dist-test/src/docxEditorProvider.js'), 'utf8'), {
+  runInNewContext(readFileSync(path.resolve(__dirname, '..', '..', 'src', 'docxEditorProvider.js'), 'utf8'), {
     exports,
     require: (name: string) => dependencies[name] ?? {},
     Uint8Array,
   });
   return Object.assign(Object.create(exports.DocxEditorProvider.prototype) as Sender, {
     transferSequence: 0,
+    reloadedPackages: new WeakMap(),
     readFacts: async () => undefined,
     getSettings: () => ({}),
     documentState: { get: () => undefined },

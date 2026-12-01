@@ -2,6 +2,15 @@
 
 All notable changes to ShowDocx are documented in this file.
 
+## [Unreleased]
+
+### Changed
+
+- **Smaller VSIX.** The three README images (about 258 KB) are no longer packaged; the Marketplace page still shows them from the repository. `npm run verify:package-files` now allows only `media/icon.png` and enforces size limits.
+- **Dependencies.** `dompurify` requires `^3.4.17`; `@types/node` is aligned with the Node 18 runtime of VS Code 1.85 (`^18.19`); `@typescript-eslint/parser` and `eslint-plugin` are on one version. `@xmldom/xmldom` is still bundled twice (0.9 for ShowDocx, 0.8 inside `mammoth`, which does not work with 0.9); the reason for each `overrides` entry is documented in `docs/releases.md`.
+- **Build and release tooling.** `npm run verify` builds once instead of five times; `npm run package` checks the package contents after the final build; CI uploads Playwright traces, screenshots and Extension Host logs when a job fails. The release workflow runs the full CI matrix, requires a matching CHANGELOG section, uses it as the release notes, attests build provenance, and publishes to the Marketplace and Open VSX only when their tokens are configured. Local VS Code is used for tests only with `SHOWDOCX_USE_LOCAL_VSCODE=1`.
+- **Developer environment.** Added `.nvmrc`, `engines.node`, a dev container, `.editorconfig`, `.gitattributes`, recommended extensions, a working esbuild problem matcher for the watch task, a `clean` script, and unit-test coverage with `c8` (`npm run test:coverage`). The redundant `onCustomEditor` activation event was removed.
+
 ## [1.2.4] - 2026-10-17
 
 ### Changed
@@ -227,3 +236,14 @@ All notable changes to ShowDocx are documented in this file.
 - Browser-level coverage for rendering, mode switching, zoom, export, printing, and chunked transfers.
 - Validated automatic reloads that preserve the last valid preview when a file becomes unavailable or invalid.
 - Public releases on GitHub and the Visual Studio Marketplace.
+
+[Unreleased]: https://github.com/showdocx/show-docx/compare/v1.2.4...HEAD
+[1.2.4]: https://github.com/showdocx/show-docx/compare/v1.2.3...v1.2.4
+[1.2.3]: https://github.com/showdocx/show-docx/compare/v1.2.2...v1.2.3
+[1.2.2]: https://github.com/showdocx/show-docx/compare/v1.2.1...v1.2.2
+[1.2.1]: https://github.com/showdocx/show-docx/compare/v1.2.0...v1.2.1
+[1.2.0]: https://github.com/showdocx/show-docx/compare/v1.1.1...v1.2.0
+[1.1.1]: https://github.com/showdocx/show-docx/compare/v1.1.0...v1.1.1
+[1.1.0]: https://github.com/showdocx/show-docx/compare/v1.0.0...v1.1.0
+[1.0.1]: https://github.com/showdocx/show-docx/releases
+[1.0.0]: https://github.com/showdocx/show-docx/releases/tag/v1.0.0

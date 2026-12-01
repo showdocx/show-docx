@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Usage, settings and troubleshooting
+    url: https://github.com/showdocx/show-docx/blob/main/SUPPORT.md
+    about: Read the README and SUPPORT.md before opening an issue.
+  - name: Report a security vulnerability
+    url: https://github.com/showdocx/show-docx/security/advisories/new
+    about: Do not open a public issue for a vulnerability or attach sensitive documents.

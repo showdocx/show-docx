@@ -11,8 +11,15 @@
   <a href="https://marketplace.visualstudio.com/items?itemName=showdocx.show-docx"><img src="https://img.shields.io/visual-studio-marketplace/v/showdocx.show-docx?label=VS%20Marketplace" alt="Visual Studio Marketplace version"></a>
   <a href="https://marketplace.visualstudio.com/items?itemName=showdocx.show-docx"><img src="https://img.shields.io/visual-studio-marketplace/i/showdocx.show-docx" alt="Visual Studio Marketplace installs"></a>
   <a href="https://github.com/showdocx/show-docx/releases"><img src="https://img.shields.io/github/v/release/showdocx/show-docx?display_name=tag" alt="Latest release"></a>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="MIT License"></a>
+  <a href="https://github.com/showdocx/show-docx/blob/main/LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="MIT License"></a>
 </p>
+
+## Getting started
+
+1. Install ShowDocx, then open any `.docx`, `.docm`, `.dotx` or `.dotm` file. It opens in the viewer with no further setup.
+2. Press `Ctrl/Cmd + F` to search the document, or open the **Outline** from the toolbar.
+3. Right-click a document in the Explorer and choose **Compare with HEAD** to see what changed since the last commit.
+4. Run **ShowDocx: Search in Word Documents** from the Command Palette to search every document in the workspace.
 
 ## What it does
 
@@ -95,11 +102,13 @@ Each mirror opens with a comment naming the document it came from, so nobody mee
 
 ### Comparing revisions
 
-Right-click a `.docx` in the Explorer and choose **Compare with HEAD**, or run it from the editor title bar or the Command Palette. Both revisions open in the normal diff editor as text.
+Right-click a `.docx` in the Explorer and choose **Compare with HEAD** or **Compare with Revision...**, or run either command from the editor title bar or the Command Palette. In the Source Control view, right-click a changed Word document and open the **ShowDocx** submenu for the same two comparisons and **Open with ShowDocx**; the submenu appears on every file git reports, because VS Code gives that menu no way to tell file types apart, and it declines anything that is not a Word document. **Compare with Revision...** lists the commits that touched the document so you can pick any earlier commit to compare against the working tree. Both sides open in VS Code's diff editor as text, and the **Open with ShowDocx** button in the diff editor's title bar takes you back to the preview of the document shown on the right.
 
-The text is shaped for diffing rather than for reading: one line per paragraph and per table row, ordered list items all written `1.`, and embedded images reduced to a short digest of their bytes. Word rewrites the whole package on every save, so without that normalization each revision would read as a full rewrite. A one-word edit shows up as one changed line.
+To compare two documents on disk without git, select two Word files in the Explorer and choose **Compare Selected Documents**, or right-click the first and choose **Select for Compare** and then right-click the second and choose **Compare with Selected**. Both sides are watched on disk and refresh live as either file changes.
 
-Requires `git` on the `PATH`, or the `git.path` setting. Deletions in tracked changes are not shown, for the same reason Text mode does not show them.
+The text is shaped for diffing rather than for reading: one line per paragraph and per table row, ordered list items all written `1.`, and embedded images reduced to a short digest of their bytes with their type and size, as in `![Logo](docx-image:1a2b3c4d5e6f "image/png, 12.4 KB")`. A table row too wide to read on one line puts each cell on a line of its own, so the edited cell stands out without scrolling sideways. This shape is the diff editor's alone: Markdown export, mirrors and the language model tool keep one line per row and the full digest. Word rewrites the whole package on every save, so without that normalization each revision would read as a full rewrite. A one-word edit shows up as one changed line.
+
+Comparing with git requires `git` on the `PATH` (or the `git.path` setting) and a trusted workspace; comparing two local documents on disk does not run `git` and works in restricted workspaces too. Deletions in tracked changes are not shown, for the same reason Text mode does not show them.
 
 ### Letting an agent read a document
 
@@ -119,11 +128,25 @@ The model is the one your chat is already using — ShowDocx never picks a vendo
 
 Like the tool above, the chat API is newer than the supported floor, so the participant is simply absent on an older editor.
 
+## Remote and virtual workspaces
+
+ShowDocx needs no copy of Microsoft Word on any machine: documents are parsed and rendered in JavaScript, inside the extension host and the sandboxed webview. What changes in a remote or virtual workspace is where the bytes are.
+
+- **Remote SSH, Dev Containers and Codespaces.** The extension runs on the remote host and reads the document there through VS Code's filesystem API, so no local copy is needed. Opening, both rendering modes, workspace search, comments, properties and chat work as they do locally. **Compare with HEAD** and **Compare with Revision...** need `git` on the remote host and a trusted workspace, and they compare against the remote checkout. Exports, extracted images and Markdown mirrors are written to the remote filesystem, so commit mirrors from that checkout. PDF export saves printable HTML on the remote and opens it for printing; if your browser cannot reach the remote path, open the saved file from the Explorer and print it yourself.
+- **Virtual workspaces** (for example GitHub Repositories). Reading and rendering go through VS Code's filesystem API, so they work wherever the provider allows reads, and workspace search, comments, properties and chat work the same way. Git comparisons are unavailable because they need files on local disk. Exports, image extraction and Markdown mirrors need a provider that allows writes; the GitHub Repositories provider is read-only. Automatic reload and mirror refreshes need a provider that reports file changes. The `#docx` language model tool can read documents from local workspace folders only.
+
+The log records which path failed, and **ShowDocx: Show Log** opens it. See [Troubleshooting](#troubleshooting) for the common cases.
+
 ## Commands
 
 | Command | Purpose |
 | --- | --- |
+| `ShowDocx: Open with ShowDocx` | Open the selected Word document, or the document behind a ShowDocx diff, in the ShowDocx viewer |
 | `ShowDocx: Compare with HEAD` | Compare the document with its committed revision in the diff editor |
+| `ShowDocx: Compare with Revision...` | Pick an earlier commit of the document and compare it with the working tree |
+| `ShowDocx: Compare Selected Documents` | Compare two Word documents selected in the Explorer |
+| `ShowDocx: Select for Compare` | Mark a Word document as the left side of a comparison |
+| `ShowDocx: Compare with Selected` | Compare a Word document with the one marked by **Select for Compare** |
 | `ShowDocx: Find in Document` | Open in-document search bar (`Ctrl/Cmd + F`) |
 | `ShowDocx: Search in Word Documents` | Search inside every Word document in the workspace |
 | `ShowDocx: Show Document Properties` | Open the properties sidebar |
@@ -149,8 +172,13 @@ Like the tool above, the chat API is newer than the supported floor, so the part
 | --- | --- | --- |
 | `showDocx.defaultMode` | `visual` | Initial `visual` or `text` rendering mode |
 | `showDocx.defaultZoom` | `100` | Initial zoom level from 25 to 400 |
-| `showDocx.maxFileSizeMb` | `100` | Maximum file size accepted by the viewer |
-| `showDocx.autoReload` | `true` | Reload when the DOCX changes on disk |
+| `showDocx.defaultPageTheme` | `paper` | Page background in Visual mode: `paper`, `sepia` or `dark`. Text mode follows the editor theme |
+| `showDocx.maxFileSizeMb` | `100` | Maximum file size accepted by the viewer, from 1 to 500. The workspace value is ignored in Restricted Mode |
+| `showDocx.autoReload` | `true` | Reload when the DOCX changes on disk. Can be set per workspace folder |
+| `showDocx.retainHiddenTabs` | `false` | Keep a document rendered while its tab is hidden. Instant return, at the cost of memory; takes effect after the window reloads. The workspace value is ignored in Restricted Mode |
+| `showDocx.exportLocation` | `ask` | `ask` opens a save dialog; `alongside` writes next to the document without asking, and refuses a link there that leads out of the document's folder. Can be set per workspace folder; the workspace value is ignored in Restricted Mode |
+| `showDocx.markdownMirror` | `off` | `onChange` rewrites mirrors that already exist when their document changes; never creates one. Can be set per workspace folder. Mirrors are not refreshed in Restricted Mode |
+| `showDocx.markdownMirrorDirectory` | `""` | Folder for mirrors, relative to the workspace folder; empty writes beside each document. Must stay inside the workspace. Can be set per workspace folder; the workspace value is ignored in Restricted Mode |
 
 To keep malformed or hostile documents from exhausting memory, converted text is
 limited to 4 MiB. Tables are limited to 10,000 rows, 1,000 columns, and 100,000
@@ -165,14 +193,17 @@ Install [ShowDocx from the Visual Studio Marketplace](https://marketplace.visual
 code --install-extension showdocx.show-docx
 ```
 
-For manual or offline installation, download `show-docx-1.2.3.vsix` from the
+For manual or offline installation, download the `.vsix` file for the version
+you want (`show-docx-<version>.vsix`) from the
 [latest GitHub release](https://github.com/showdocx/show-docx/releases/latest), then run:
 
 ```bash
-code --install-extension show-docx-1.2.3.vsix
+code --install-extension show-docx-<version>.vsix
 ```
 
 You can also use **Extensions: Install from VSIX...** from the VS Code Command Palette.
+
+VSCodium, Gitpod and other editors that use [Open VSX](https://open-vsx.org/) can install ShowDocx from there once it is published to that registry. Early builds of larger changes may appear as a Marketplace pre-release: choose **Switch to Pre-Release Version** on the extension's page to try one, and switch back to return to stable releases.
 
 ## Development
 
@@ -183,6 +214,8 @@ npm run generate:fixtures
 npm run verify
 npm run package
 ```
+
+Use Node.js 20.19 or newer (`.nvmrc`); a dev container is provided in `.devcontainer/`.
 
 Press `F5` in VS Code to start the Extension Development Host and open `test/workspace/simple.docx`.
 
@@ -211,33 +244,50 @@ Documents are processed entirely on your machine inside the VS Code extension ho
 - `.doc` binary files are not supported. No reliable pure-JavaScript reader exists for the legacy format, and half-working output is worse than none.
 - Markdown output — exported, copied, or read by an agent — replaces an embedded image with a short placeholder rather than inlining megabytes of base64.
 - Text mode shows tracked changes as accepted: `mammoth` drops deletions and inlines insertions. The viewer says so in its rendering notes; the comments sidebar lists what was removed, and Visual mode shows the markup in place.
-- A comment can be followed to its place in the document in Visual mode only. Text mode renders no anchors, so its cards are a list rather than links.
+- Comments and tracked insertions can be followed to their place in the document in both Visual and Text mode. Tracked deletions can be followed in Visual mode only, because Text mode shows tracked changes as accepted and does not render deleted text on the page.
 - Search matches at most 2000 results per query, shown as `2000+`. Workspace search shows at most 300 matches, and at most 20 per document.
 - Table of contents, bookmarks, advanced Word fields, and some hyperlinks are limited by the open-source rendering engines.
 - Visual mode prioritizes page fidelity, but highly complex Word layouts may differ from Microsoft Word.
 - Pages break where the document declares them and where Word recorded a page beginning when it last saved the file. ShowDocx does not repaginate, so a document saved by a tool that records no page breaks shows its explicit breaks only; the status bar then takes the page count Word stored, when there is one.
 - HTML export is semantic and intentionally does not reproduce the exact page layout; the PDF export does.
 - If Visual mode cannot render a document at all, the PDF export falls back to the semantic text view rather than failing.
-- Comparing revisions covers `HEAD` and local files. Comparing two selected documents, arbitrary revisions, and following a rename are not implemented yet.
+- **Compare with HEAD** and **Compare with Revision...** follow committed renames (`git log --follow`) and staged renames (`git mv`), reading earlier revisions under their pre-rename path; an unstaged rename in the working tree that git has not been told about has no revision under the new name yet.
 - Password-protected or encrypted documents are not supported.
+
+## Troubleshooting
+
+Start with **ShowDocx: Show Log** from the Command Palette. It opens the ShowDocx output channel, which records the document, the operation and the underlying error; notifications deliberately stay short. If you report a problem, include the relevant log lines in the [bug report](https://github.com/showdocx/show-docx/issues/new?template=bug_report.yml) rather than only a screenshot of the notification.
+
+| Symptom | Likely cause | What to do |
+| --- | --- | --- |
+| The viewer stays blank, or says the file is empty, corrupted or not a valid DOCX | The file is a legacy `.doc`, a password-protected or encrypted document, or a damaged ZIP | Save it as an unencrypted `.docx` in Word or LibreOffice and reopen it. `.doc` is not supported |
+| Visual mode fails, or the layout differs from Word | The layout uses features `docx-preview` does not reproduce | Switch to **Text** mode for the content, or export HTML. The log names the rendering failure |
+| **Compare with HEAD** says it could not run `git` | `git` is not on the `PATH` seen by VS Code, or the document is outside a trusted workspace folder | Install `git` (on the remote host in a remote window) or set `git.path`. Open the document's folder as a trusted workspace |
+| PDF export does not open a browser | The printable HTML was written on a remote machine, or no default browser is registered | Open the saved `.html` file from the Explorer and use **Print → Save as PDF**. In a remote window, download it first if the browser cannot reach the remote path |
+| A document is refused as too large | It is above `showDocx.maxFileSizeMb` (100 MB by default, 500 MB maximum) | Raise the setting if the machine has memory for it; otherwise split the document. The log gives the actual size |
+| Changes on disk do not appear, or mirrors are stale | `showDocx.autoReload` is off, the provider does not report file changes, or the workspace is restricted | Turn `autoReload` on. Mirrors are only refreshed for files ShowDocx wrote, and never in a restricted workspace; run **ShowDocx: Write Markdown Mirrors** again |
+
+If none of these explains it, open a [bug report](https://github.com/showdocx/show-docx/issues/new?template=bug_report.yml) with the ShowDocx version, VS Code version, operating system and log. [SUPPORT.md](SUPPORT.md) lists the other places to ask.
 
 ## Publishing
 
-Tags matching the package version, such as `v1.2.0`, run the full verification suite, package a VSIX, generate a SHA-256 checksum, and create a draft GitHub release.
+Tags matching the package version, such as `v1.2.0`, run the full verification suite, check that `CHANGELOG.md` documents the version, package a VSIX, attest its build provenance, generate a SHA-256 checksum, and create a draft GitHub release whose notes are the changelog section. `vx.y.z-pre` tags publish a pre-release. The steps are in [docs/releases.md](docs/releases.md).
 
 Stable releases are also published under the `showdocx` publisher on the
-[Visual Studio Marketplace](https://marketplace.visualstudio.com/items?itemName=showdocx.show-docx). Marketplace publishing is currently a separate manual release step.
+[Visual Studio Marketplace](https://marketplace.visualstudio.com/items?itemName=showdocx.show-docx). The workflow publishes to the Marketplace and Open VSX when the `VSCE_PAT` and `OVSX_PAT` repository secrets are set, and skips those steps otherwise; until they are, Marketplace publishing is a separate manual step.
 
 ## Contributing
 
-See [CONTRIBUTING.md](CONTRIBUTING.md).
+See [CONTRIBUTING.md](CONTRIBUTING.md) for development setup and the checks a pull request should pass. For usage questions and troubleshooting, see [SUPPORT.md](SUPPORT.md).
+
+This project follows the [Code of Conduct](CODE_OF_CONDUCT.md).
 
 Security issues should be reported according to [SECURITY.md](SECURITY.md).
 
 ## Third-party licences
 
-ShowDocx bundles `docx-preview`, `mammoth`, `JSZip`, `DOMPurify` and the VS Code
-codicons, along with their dependencies. All are under permissive licences, and
+ShowDocx bundles `docx-preview`, `mammoth`, `JSZip`, `DOMPurify`, `yauzl` and the
+VS Code codicons, along with their dependencies. All are under permissive licences, and
 each notice is reproduced in [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md),
 generated from what the bundles actually contain.
 

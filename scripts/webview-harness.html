@@ -13,45 +13,398 @@
   <link rel="stylesheet" href="/dist/webview/main.css">
   <style>
     :root {
-      --vscode-editor-background: #14161a;
-      --vscode-editor-foreground: #e8e8e8;
-      --vscode-descriptionForeground: #a5a5a5;
-      --vscode-panel-border: #34363b;
-      --vscode-titleBar-activeBackground: #202020;
-      --vscode-titleBar-activeForeground: #f0f0f0;
-      --vscode-button-background: #0e639c;
-      --vscode-button-foreground: #ffffff;
-      --vscode-button-hoverBackground: #1177bb;
-      --vscode-button-secondaryBackground: #303030;
-      --vscode-button-secondaryForeground: #e5e5e5;
-      --vscode-toolbar-hoverBackground: #3c3c3c;
-      --vscode-focusBorder: #007fd4;
-      --vscode-scrollbarSlider-background: #79797966;
-      --vscode-scrollbarSlider-hoverBackground: #646464b3;
-      --vscode-widget-shadow: #00000066;
-      --vscode-errorForeground: #f48771;
-      --vscode-progressBar-background: #0e70c0;
       --vscode-font-family: "Segoe UI", system-ui, sans-serif;
       --vscode-font-size: 13px;
       --vscode-editor-font-family: "Cascadia Code", Consolas, monospace;
-      --vscode-textLink-foreground: #4daafc;
-      --vscode-textLink-activeForeground: #79c0ff;
+    }
+
+    :root:not([data-vscode-theme]):not(:has(> body.vscode-light)):not(:has(> body.vscode-high-contrast)):not(:has(> body.vscode-high-contrast-light)),
+    :root[data-vscode-theme="dark"],
+    :root[data-vscode-theme="dark-plus"] {
+      color-scheme: dark;
+      --vscode-editor-background: #1e1e1e;
+      --vscode-editor-foreground: #d4d4d4;
+      --vscode-foreground: #cccccc;
+      --vscode-descriptionForeground: #ccccccb3;
+      --vscode-icon-foreground: #c5c5c5;
+      --vscode-panel-border: #80808059;
+      --vscode-titleBar-activeBackground: #3c3c3c;
+      --vscode-titleBar-activeForeground: #cccccc;
+      --vscode-sideBar-background: #252526;
+      --vscode-sideBarTitle-foreground: #bbbbbb;
+      --vscode-button-background: #0e639c;
+      --vscode-button-foreground: #ffffff;
+      --vscode-button-hoverBackground: #1177bb;
+      --vscode-button-secondaryBackground: #3a3d41;
+      --vscode-button-secondaryForeground: #ffffff;
+      --vscode-toolbar-hoverBackground: #5a5d5e50;
+      --vscode-list-hoverBackground: #2a2d2e;
+      --vscode-focusBorder: #007fd4;
+      --vscode-scrollbarSlider-background: #79797966;
+      --vscode-scrollbarSlider-hoverBackground: #646464b3;
+      --vscode-widget-shadow: #0000005c;
+      --vscode-widget-border: #303031;
+      --vscode-errorForeground: #f48771;
+      --vscode-list-warningForeground: #cca700;
+      --vscode-editorWarning-foreground: #cca700;
+      --vscode-inputValidation-warningBackground: #352a05;
+      --vscode-inputValidation-warningBorder: #b89500;
+      --vscode-progressBar-background: #0e70c0;
+      --vscode-textLink-foreground: #3794ff;
+      --vscode-textLink-activeForeground: #3794ff;
       --vscode-editorWidget-background: #252526;
+      --vscode-editorWidget-foreground: #cccccc;
+      --vscode-input-background: #3c3c3c;
+      --vscode-input-foreground: #cccccc;
+      --vscode-input-placeholderForeground: #a6a6a6;
+      --vscode-badge-background: #4d4d4d;
+      --vscode-badge-foreground: #ffffff;
+      --vscode-menu-background: #252526;
+      --vscode-menu-foreground: #cccccc;
+      --vscode-menu-border: #454545;
+      --vscode-menu-selectionBackground: #0078d4;
+      --vscode-menu-selectionForeground: #ffffff;
+      --vscode-menu-separatorBackground: #454545;
       --vscode-charts-blue: #3794ff;
+      --vscode-gitDecoration-addedResourceForeground: #81b88b;
+      --vscode-gitDecoration-deletedResourceForeground: #c74e39;
+      --vscode-actionBar-toggledBackground: #383a49;
+    }
+
+    :root[data-vscode-theme="dark-modern"] {
+      color-scheme: dark;
+      --vscode-editor-background: #1f1f1f;
+      --vscode-editor-foreground: #cccccc;
+      --vscode-foreground: #cccccc;
+      --vscode-descriptionForeground: #9d9d9d;
+      --vscode-icon-foreground: #cccccc;
+      --vscode-panel-border: #2b2b2b;
+      --vscode-titleBar-activeBackground: #181818;
+      --vscode-titleBar-activeForeground: #cccccc;
+      --vscode-sideBar-background: #181818;
+      --vscode-sideBar-foreground: #cccccc;
+      --vscode-sideBarTitle-foreground: #cccccc;
+      --vscode-button-background: #0078d4;
+      --vscode-button-foreground: #ffffff;
+      --vscode-button-hoverBackground: #026ec1;
+      --vscode-button-border: #ffffff12;
+      --vscode-button-secondaryBackground: #313131;
+      --vscode-button-secondaryForeground: #cccccc;
+      --vscode-toolbar-hoverBackground: #5a5d5e50;
+      --vscode-list-hoverBackground: #2a2d2e;
+      --vscode-focusBorder: #0078d4;
+      --vscode-scrollbarSlider-background: #79797966;
+      --vscode-scrollbarSlider-hoverBackground: #646464b3;
+      --vscode-widget-shadow: #0000005c;
+      --vscode-widget-border: #313131;
+      --vscode-errorForeground: #f85149;
+      --vscode-list-warningForeground: #cca700;
+      --vscode-editorWarning-foreground: #cca700;
+      --vscode-inputValidation-warningBackground: #352a05;
+      --vscode-inputValidation-warningBorder: #b89500;
+      --vscode-progressBar-background: #0078d4;
+      --vscode-textLink-foreground: #4daafc;
+      --vscode-textLink-activeForeground: #4daafc;
+      --vscode-textBlockQuote-border: #616161;
+      --vscode-editorWidget-background: #202020;
+      --vscode-editorWidget-foreground: #cccccc;
+      --vscode-input-background: #313131;
+      --vscode-input-foreground: #cccccc;
+      --vscode-input-border: #3c3c3c;
+      --vscode-input-placeholderForeground: #989898;
+      --vscode-badge-background: #616161;
+      --vscode-badge-foreground: #f8f8f8;
+      --vscode-menu-background: #1f1f1f;
+      --vscode-menu-foreground: #cccccc;
+      --vscode-menu-border: #454545;
+      --vscode-menu-selectionBackground: #0078d4;
+      --vscode-menu-selectionForeground: #ffffff;
+      --vscode-menu-separatorBackground: #454545;
+      --vscode-charts-blue: #3794ff;
+      --vscode-gitDecoration-addedResourceForeground: #81b88b;
+      --vscode-gitDecoration-deletedResourceForeground: #c74e39;
+      --vscode-actionBar-toggledBackground: #383a49;
+    }
+
+    :root[data-vscode-theme="hc-dark"],
+    :root:not([data-vscode-theme]):has(> body.vscode-high-contrast:not(.vscode-high-contrast-light)) {
+      color-scheme: dark;
+      --vscode-editor-background: #000000;
+      --vscode-editor-foreground: #ffffff;
+      --vscode-foreground: #ffffff;
+      --vscode-descriptionForeground: #ffffffb3;
+      --vscode-icon-foreground: #ffffff;
+      --vscode-contrastBorder: #6fc3df;
+      --vscode-contrastActiveBorder: #f38518;
+      --vscode-panel-border: #6fc3df;
+      --vscode-titleBar-activeBackground: #000000;
+      --vscode-titleBar-activeForeground: #ffffff;
+      --vscode-sideBar-background: #000000;
+      --vscode-sideBarTitle-foreground: #ffffff;
+      --vscode-button-foreground: #ffffff;
+      --vscode-button-border: #6fc3df;
+      --vscode-button-secondaryForeground: #ffffff;
+      --vscode-toolbar-hoverOutline: #f38518;
+      --vscode-list-hoverBackground: #ffffff1a;
+      --vscode-focusBorder: #f38518;
+      --vscode-scrollbarSlider-background: #6fc3df99;
+      --vscode-scrollbarSlider-hoverBackground: #6fc3dfcc;
+      --vscode-widget-border: #6fc3df;
+      --vscode-errorForeground: #f48771;
+      --vscode-editorWarning-foreground: #ffd370;
+      --vscode-inputValidation-warningBackground: #000000;
+      --vscode-inputValidation-warningBorder: #6fc3df;
+      --vscode-progressBar-background: #0e70c0;
+      --vscode-textLink-foreground: #21a6ff;
+      --vscode-textLink-activeForeground: #21a6ff;
+      --vscode-editorWidget-background: #0c141f;
+      --vscode-editorWidget-foreground: #ffffff;
+      --vscode-input-background: #000000;
+      --vscode-input-foreground: #ffffff;
+      --vscode-input-border: #6fc3df;
+      --vscode-input-placeholderForeground: #ffffffb3;
+      --vscode-badge-background: #000000;
+      --vscode-badge-foreground: #ffffff;
+      --vscode-menu-background: #000000;
+      --vscode-menu-foreground: #ffffff;
+      --vscode-menu-border: #6fc3df;
+      --vscode-menu-selectionBackground: #ffffff1a;
+      --vscode-menu-selectionForeground: #ffffff;
+      --vscode-menu-separatorBackground: #6fc3df;
+      --vscode-charts-blue: #3794ff;
+      --vscode-gitDecoration-addedResourceForeground: #a1e3ad;
+      --vscode-gitDecoration-deletedResourceForeground: #c74e39;
+      --vscode-actionBar-toggledBackground: #383a49;
+    }
+
+    :root[data-vscode-theme="light"],
+    :root[data-vscode-theme="light-plus"],
+    :root:not([data-vscode-theme]):has(> body.vscode-light:not(.vscode-high-contrast-light)) {
+      color-scheme: light;
+      --vscode-editor-background: #ffffff;
+      --vscode-editor-foreground: #000000;
+      --vscode-foreground: #616161;
+      --vscode-descriptionForeground: #717171;
+      --vscode-icon-foreground: #424242;
+      --vscode-panel-border: #80808059;
+      --vscode-titleBar-activeBackground: #dddddd;
+      --vscode-titleBar-activeForeground: #333333;
+      --vscode-sideBar-background: #f3f3f3;
+      --vscode-sideBarTitle-foreground: #6f6f6f;
+      --vscode-button-background: #007acc;
+      --vscode-button-foreground: #ffffff;
+      --vscode-button-hoverBackground: #0062a3;
+      --vscode-button-secondaryBackground: #5f6a79;
+      --vscode-button-secondaryForeground: #ffffff;
+      --vscode-toolbar-hoverBackground: #b8b8b850;
+      --vscode-list-hoverBackground: #e8e8e8;
+      --vscode-focusBorder: #0090f1;
+      --vscode-scrollbarSlider-background: #64646466;
+      --vscode-scrollbarSlider-hoverBackground: #646464b3;
+      --vscode-widget-shadow: #00000029;
+      --vscode-widget-border: #d4d4d4;
+      --vscode-errorForeground: #a1260d;
+      --vscode-list-warningForeground: #855f00;
+      --vscode-editorWarning-foreground: #bf8803;
+      --vscode-inputValidation-warningBackground: #f6f5d2;
+      --vscode-inputValidation-warningBorder: #b89500;
+      --vscode-progressBar-background: #0e70c0;
+      --vscode-textLink-foreground: #006ab1;
+      --vscode-textLink-activeForeground: #006ab1;
+      --vscode-editorWidget-background: #f3f3f3;
+      --vscode-editorWidget-foreground: #616161;
+      --vscode-input-background: #ffffff;
+      --vscode-input-foreground: #616161;
+      --vscode-input-placeholderForeground: #767676;
+      --vscode-badge-background: #c4c4c4;
+      --vscode-badge-foreground: #333333;
+      --vscode-menu-background: #ffffff;
+      --vscode-menu-foreground: #616161;
+      --vscode-menu-border: #d4d4d4;
+      --vscode-menu-selectionBackground: #0060c0;
+      --vscode-menu-selectionForeground: #ffffff;
+      --vscode-menu-separatorBackground: #d4d4d4;
+      --vscode-charts-blue: #1a85ff;
+      --vscode-gitDecoration-addedResourceForeground: #587c0c;
+      --vscode-gitDecoration-deletedResourceForeground: #ad0707;
+      --vscode-actionBar-toggledBackground: #dddddd;
+    }
+
+    :root[data-vscode-theme="light-modern"] {
+      color-scheme: light;
+      --vscode-editor-background: #ffffff;
+      --vscode-editor-foreground: #3b3b3b;
+      --vscode-foreground: #3b3b3b;
+      --vscode-descriptionForeground: #3b3b3b;
+      --vscode-icon-foreground: #3b3b3b;
+      --vscode-panel-border: #e5e5e5;
+      --vscode-titleBar-activeBackground: #f8f8f8;
+      --vscode-titleBar-activeForeground: #1e1e1e;
+      --vscode-sideBar-background: #f8f8f8;
+      --vscode-sideBar-foreground: #3b3b3b;
+      --vscode-sideBarTitle-foreground: #3b3b3b;
+      --vscode-button-background: #005fb8;
+      --vscode-button-foreground: #ffffff;
+      --vscode-button-hoverBackground: #0258a8;
+      --vscode-button-border: #0000001a;
+      --vscode-button-secondaryBackground: #e5e5e5;
+      --vscode-button-secondaryForeground: #3b3b3b;
+      --vscode-toolbar-hoverBackground: #b8b8b850;
+      --vscode-list-hoverBackground: #f2f2f2;
+      --vscode-focusBorder: #005fb8;
+      --vscode-scrollbarSlider-background: #64646466;
+      --vscode-scrollbarSlider-hoverBackground: #646464b3;
+      --vscode-widget-shadow: #00000029;
+      --vscode-widget-border: #e5e5e5;
+      --vscode-errorForeground: #f85149;
+      --vscode-list-warningForeground: #855f00;
+      --vscode-editorWarning-foreground: #bf8803;
+      --vscode-inputValidation-warningBackground: #f6f5d2;
+      --vscode-inputValidation-warningBorder: #b89500;
+      --vscode-progressBar-background: #005fb8;
+      --vscode-textLink-foreground: #005fb8;
+      --vscode-textLink-activeForeground: #005fb8;
+      --vscode-textBlockQuote-border: #e5e5e5;
+      --vscode-editorWidget-background: #f8f8f8;
+      --vscode-editorWidget-foreground: #3b3b3b;
+      --vscode-input-background: #ffffff;
+      --vscode-input-foreground: #3b3b3b;
+      --vscode-input-border: #cecece;
+      --vscode-input-placeholderForeground: #767676;
+      --vscode-badge-background: #cccccc;
+      --vscode-badge-foreground: #3b3b3b;
+      --vscode-menu-background: #ffffff;
+      --vscode-menu-foreground: #3b3b3b;
+      --vscode-menu-border: #cecece;
+      --vscode-menu-selectionBackground: #005fb8;
+      --vscode-menu-selectionForeground: #ffffff;
+      --vscode-menu-separatorBackground: #d4d4d4;
+      --vscode-charts-blue: #1a85ff;
+      --vscode-gitDecoration-addedResourceForeground: #587c0c;
+      --vscode-gitDecoration-deletedResourceForeground: #ad0707;
+      --vscode-actionBar-toggledBackground: #dddddd;
+    }
+
+    :root[data-vscode-theme="hc-light"],
+    :root:not([data-vscode-theme]):has(> body.vscode-high-contrast-light) {
+      color-scheme: light;
+      --vscode-editor-background: #ffffff;
+      --vscode-editor-foreground: #292929;
+      --vscode-foreground: #292929;
+      --vscode-descriptionForeground: #292929b3;
+      --vscode-icon-foreground: #292929;
+      --vscode-contrastBorder: #0f4a85;
+      --vscode-contrastActiveBorder: #006bbd;
+      --vscode-panel-border: #0f4a85;
+      --vscode-titleBar-activeBackground: #ffffff;
+      --vscode-titleBar-activeForeground: #292929;
+      --vscode-sideBar-background: #ffffff;
+      --vscode-sideBarTitle-foreground: #292929;
+      --vscode-button-background: #0f4a85;
+      --vscode-button-foreground: #ffffff;
+      --vscode-button-hoverBackground: #0f4a85;
+      --vscode-button-border: #0f4a85;
+      --vscode-button-secondaryBackground: #ffffff;
+      --vscode-button-secondaryForeground: #292929;
+      --vscode-toolbar-hoverOutline: #006bbd;
+      --vscode-list-hoverBackground: #0f4a851a;
+      --vscode-focusBorder: #006bbd;
+      --vscode-scrollbarSlider-background: #0f4a8566;
+      --vscode-scrollbarSlider-hoverBackground: #0f4a85cc;
+      --vscode-widget-border: #0f4a85;
+      --vscode-errorForeground: #b5200d;
+      --vscode-editorWarning-foreground: #895503;
+      --vscode-inputValidation-warningBackground: #ffffff;
+      --vscode-inputValidation-warningBorder: #0f4a85;
+      --vscode-progressBar-background: #0f4a85;
+      --vscode-textLink-foreground: #0f4a85;
+      --vscode-textLink-activeForeground: #0f4a85;
+      --vscode-editorWidget-background: #ffffff;
+      --vscode-editorWidget-foreground: #292929;
+      --vscode-input-background: #ffffff;
+      --vscode-input-foreground: #292929;
+      --vscode-input-border: #0f4a85;
+      --vscode-input-placeholderForeground: #292929b3;
+      --vscode-badge-background: #0f4a85;
+      --vscode-badge-foreground: #ffffff;
+      --vscode-menu-background: #ffffff;
+      --vscode-menu-foreground: #292929;
+      --vscode-menu-border: #0f4a85;
+      --vscode-menu-selectionBackground: #0f4a851a;
+      --vscode-menu-selectionForeground: #292929;
+      --vscode-menu-separatorBackground: #0f4a85;
+      --vscode-charts-blue: #1a85ff;
+      --vscode-gitDecoration-addedResourceForeground: #374e06;
+      --vscode-gitDecoration-deletedResourceForeground: #ad0707;
+      --vscode-actionBar-toggledBackground: #dddddd;
     }
   </style>
   <script nonce="harness">
+    const VSCODE_THEME_ALIASES = {
+      'dark': 'dark-plus',
+      'dark-plus': 'dark-plus',
+      'dark-modern': 'dark-modern',
+      'hc-dark': 'hc-dark',
+      'high-contrast': 'hc-dark',
+      'light': 'light-plus',
+      'light-plus': 'light-plus',
+      'light-modern': 'light-modern',
+      'hc-light': 'hc-light',
+      'high-contrast-light': 'hc-light'
+    };
+    const VSCODE_BODY_CLASSES = {
+      'dark-plus': ['vscode-dark'],
+      'dark-modern': ['vscode-dark'],
+      'hc-dark': ['vscode-high-contrast'],
+      'light-plus': ['vscode-light'],
+      'light-modern': ['vscode-light'],
+      'hc-light': ['vscode-high-contrast', 'vscode-high-contrast-light']
+    };
+    function normalizeVscodeTheme(raw) {
+      if (!raw) {
+        return 'dark-plus';
+      }
+      const key = raw.trim().toLowerCase().replaceAll(/[_\s]+/g, '-').replaceAll('+', '-plus').replace(/^-+|-+$/g, '');
+      return VSCODE_THEME_ALIASES[key] || 'dark-plus';
+    }
+    function applyVscodeTheme(name) {
+      const resolved = normalizeVscodeTheme(name);
+      document.documentElement.dataset.vscodeTheme = resolved;
+      if (document.body) {
+        document.body.classList.remove('vscode-dark', 'vscode-light', 'vscode-high-contrast', 'vscode-high-contrast-light');
+        document.body.classList.add(...VSCODE_BODY_CLASSES[resolved]);
+      }
+      return resolved;
+    }
+    const harnessParams = new URLSearchParams(window.location.search);
+    const requestedVscodeTheme = harnessParams.get('vscodeTheme') ?? harnessParams.get('colorTheme');
+    if (requestedVscodeTheme) {
+      applyVscodeTheme(requestedVscodeTheme);
+    }
+    document.addEventListener('DOMContentLoaded', () => {
+      if (document.documentElement.dataset.vscodeTheme) {
+        applyVscodeTheme(document.documentElement.dataset.vscodeTheme);
+      } else if (
+        !document.body.classList.contains('vscode-light')
+        && !document.body.classList.contains('vscode-high-contrast')
+        && !document.body.classList.contains('vscode-high-contrast-light')
+      ) {
+        document.body.classList.add('vscode-dark');
+      }
+    });
+
     // Mirrors how VS Code keeps webview state across a hidden tab being shown
     // again: the state outlives the page, the page's variables do not. Cleared
     // unless a test opts in, so every other test starts from defaults.
     const STATE_KEY = 'showdocx.harness.state';
-    if (!new URLSearchParams(window.location.search).has('keepState')) {
+    if (!harnessParams.has('keepState')) {
       sessionStorage.removeItem(STATE_KEY);
     }
     const testState = {
       messages: [],
       printCount: 0,
-      hostLinkClicks: []
+      hostLinkClicks: [],
+      setVscodeTheme: applyVscodeTheme
     };
     window.__showDocxTest = testState;
     // Stands in for the listener VS Code's webview host adds to the window: it
@@ -201,121 +554,130 @@
   <div id="app" class="showdocx-app">
     <header class="showdocx-toolbar" role="toolbar" aria-label="Document viewer controls">
       <div class="toolbar-file">
-        <span class="codicon codicon-file-word" aria-hidden="true"></span>
+        <span class="codicon codicon-file" aria-hidden="true"></span>
         <span id="file-name" class="file-name">DOCX document</span>
         <span id="file-size" class="file-size"></span>
       </div>
-      <div class="toolbar-group mode-switcher" aria-label="Rendering mode">
-        <button id="mode-visual" class="toolbar-button mode-button" type="button" aria-pressed="true">
-          <span class="codicon codicon-preview"></span><span>Visual</span>
+      <div class="toolbar-group mode-switcher" role="group" aria-label="Rendering mode">
+        <button id="mode-visual" class="toolbar-button mode-button" type="button" title="Visual mode" aria-label="Visual" aria-pressed="true">
+          <span class="codicon codicon-preview" aria-hidden="true"></span><span>Visual</span>
         </button>
-        <button id="mode-text" class="toolbar-button mode-button" type="button" aria-pressed="false">
-          <span class="codicon codicon-list-tree"></span><span>Text</span>
-        </button>
-      </div>
-      <div class="toolbar-group view-toggles" aria-label="View panels">
-        <button id="outline-toggle" class="toolbar-button icon-button" type="button" title="Document outline" aria-label="Toggle document outline" aria-pressed="false">
-          <span class="codicon codicon-list-flat"></span>
-        </button>
-        <button id="comments-toggle" class="toolbar-button icon-button" type="button" title="Comments and changes" aria-label="Toggle comments and changes" aria-pressed="false">
-          <span class="codicon codicon-comment-discussion"></span><span id="comment-count" class="badge hidden"></span>
-        </button>
-        <button id="properties-toggle" class="toolbar-button icon-button" type="button" title="Document properties" aria-label="Toggle document properties" aria-pressed="false">
-          <span class="codicon codicon-info"></span>
-        </button>
-        <button id="search-toggle" class="toolbar-button icon-button" type="button" title="Find in document (Ctrl+F)" aria-label="Find in document">
-          <span class="codicon codicon-search"></span>
+        <button id="mode-text" class="toolbar-button mode-button" type="button" title="Text mode" aria-label="Text" aria-pressed="false">
+          <span class="codicon codicon-list-tree" aria-hidden="true"></span><span>Text</span>
         </button>
       </div>
-      <div class="toolbar-spacer"></div>
-      <button id="warnings-button" class="toolbar-button icon-button hidden" type="button" title="Rendering warnings" aria-label="Show rendering warnings">
-        <span class="codicon codicon-warning"></span><span id="warning-count"></span>
-      </button>
-      <div class="toolbar-group export-controls" aria-label="Export options">
-        <button id="export-button" class="toolbar-button" type="button" title="Export semantic HTML">
-          <span class="codicon codicon-export"></span><span>HTML</span>
+      <div class="toolbar-group view-toggles" role="group" aria-label="View panels">
+        <button id="outline-toggle" class="toolbar-button icon-button" type="button" title="Document outline" aria-label="Toggle document outline" aria-expanded="false" aria-controls="outline-sidebar">
+          <span class="codicon codicon-list-flat" aria-hidden="true"></span>
         </button>
-        <button id="export-md-button" class="toolbar-button" type="button" title="Export Markdown">
-          <span class="codicon codicon-markdown"></span><span>MD</span>
+        <button id="comments-toggle" class="toolbar-button icon-button" type="button" title="Comments and changes" aria-label="Toggle comments and changes" aria-expanded="false" aria-controls="comments-sidebar">
+          <span class="codicon codicon-comment-discussion" aria-hidden="true"></span><span id="comment-count" class="badge hidden" aria-hidden="true"></span>
         </button>
-        <button id="export-pdf-button" class="toolbar-button" type="button" title="Save printable HTML and open your browser's print dialog">
-          <span class="codicon codicon-file-pdf"></span><span>PDF</span>
+        <button id="properties-toggle" class="toolbar-button icon-button" type="button" title="Document properties" aria-label="Toggle document properties" aria-expanded="false" aria-controls="properties-sidebar">
+          <span class="codicon codicon-info" aria-hidden="true"></span>
         </button>
-        <button id="copy-md-button" class="toolbar-button icon-button" type="button" title="Copy the document to the clipboard as Markdown" aria-label="Copy as Markdown">
-          <span class="codicon codicon-copy"></span>
-        </button>
-        <button id="copy-text-button" class="toolbar-button icon-button" type="button" title="Copy the document to the clipboard as plain text" aria-label="Copy as plain text">
-          <span class="codicon codicon-symbol-text"></span>
+        <button id="search-toggle" class="toolbar-button icon-button" type="button" title="Find in document (Ctrl+F)" aria-label="Find in document" aria-expanded="false" aria-controls="search-bar">
+          <span class="codicon codicon-search" aria-hidden="true"></span>
         </button>
       </div>
-      <button id="print-button" class="toolbar-button" type="button" title="Save printable HTML and open your browser's print dialog">
-        <span class="codicon codicon-printer"></span><span>Print</span>
-      </button>
-      <button id="page-theme-button" class="toolbar-button icon-button" type="button" title="Page theme" aria-label="Page theme">
-        <span class="codicon codicon-color-mode"></span>
-      </button>
-      <button id="page-indicator" class="toolbar-button page-indicator hidden" type="button" title="Go to a page" aria-label="Go to a page">1 / 1</button>
-      <button id="fit-button" class="toolbar-button icon-button" type="button" title="Fit the page to the panel" aria-label="Fit the page to the panel">
-        <span class="codicon codicon-screen-full"></span>
-      </button>
-      <div class="toolbar-group zoom-controls" aria-label="Zoom controls">
-        <button id="zoom-out" class="toolbar-button icon-button" type="button" title="Zoom out" aria-label="Zoom out">
-          <span class="codicon codicon-zoom-out"></span>
+      <div class="toolbar-actions">
+        <button id="warnings-button" class="toolbar-button icon-button hidden" type="button" title="Rendering warnings" aria-label="Show rendering warnings" aria-expanded="false" aria-controls="warnings-panel">
+          <span class="codicon codicon-warning" aria-hidden="true"></span><span id="warning-count" aria-hidden="true"></span>
         </button>
-        <button id="zoom-reset" class="zoom-value" type="button" title="Reset zoom">100%</button>
-        <button id="zoom-in" class="toolbar-button icon-button" type="button" title="Zoom in" aria-label="Zoom in">
-          <span class="codicon codicon-zoom-in"></span>
-        </button>
-      </div>
-    </header>
-    <aside id="warnings-panel" class="warnings-panel hidden" aria-live="polite"></aside>
-    <div id="search-bar" class="showdocx-search-bar hidden" role="search" aria-label="Find in document">
-      <span class="codicon codicon-search search-icon" aria-hidden="true"></span>
-      <input id="search-input" type="text" placeholder="Find in document..." aria-label="Find in document" />
-      <span id="search-count" class="search-count">0/0</span>
-      <button id="search-prev" class="toolbar-button icon-button" type="button" title="Previous match (Shift+Enter)" aria-label="Previous match">
-        <span class="codicon codicon-arrow-up"></span>
-      </button>
-      <button id="search-next" class="toolbar-button icon-button" type="button" title="Next match (Enter)" aria-label="Next match">
-        <span class="codicon codicon-arrow-down"></span>
-      </button>
-      <button id="search-close" class="toolbar-button icon-button" type="button" title="Close search (Escape)" aria-label="Close search">
-        <span class="codicon codicon-close"></span>
-      </button>
-    </div>
-    <div class="showdocx-main-area">
-      <aside id="outline-sidebar" class="showdocx-sidebar showdocx-outline hidden" aria-label="Document outline">
-        <div class="sidebar-header">
-          <span class="sidebar-title"><span class="codicon codicon-list-flat"></span> Outline</span>
-          <button id="outline-close" class="toolbar-button icon-button" type="button" title="Close outline" aria-label="Close outline">
-            <span class="codicon codicon-close"></span>
+        <div class="toolbar-group export-controls" role="group" aria-label="Export options">
+          <button id="export-button" class="toolbar-button" type="button" title="Export semantic HTML" aria-label="Export HTML">
+            <span class="codicon codicon-export" aria-hidden="true"></span><span>HTML</span>
+          </button>
+          <button id="export-md-button" class="toolbar-button" type="button" title="Export Markdown" aria-label="Export MD">
+            <span class="codicon codicon-markdown" aria-hidden="true"></span><span>MD</span>
+          </button>
+          <button id="export-pdf-button" class="toolbar-button" type="button" title="Save printable HTML and open your browser's print dialog" aria-label="Print / PDF">
+            <span class="codicon codicon-file-pdf" aria-hidden="true"></span><span>Print / PDF</span>
+          </button>
+          <button id="copy-md-button" class="toolbar-button icon-button" type="button" title="Copy the document to the clipboard as Markdown" aria-label="Copy as Markdown">
+            <span class="codicon codicon-copy" aria-hidden="true"></span>
+          </button>
+          <button id="copy-text-button" class="toolbar-button icon-button" type="button" title="Copy the document to the clipboard as plain text" aria-label="Copy as plain text">
+            <span class="codicon codicon-symbol-text" aria-hidden="true"></span>
           </button>
         </div>
-        <nav id="outline-list" class="sidebar-content outline-list"></nav>
+        <div class="toolbar-right">
+          <button id="page-theme-button" class="toolbar-button icon-button" type="button" title="Page theme" aria-label="Page theme">
+            <span class="codicon codicon-color-mode" aria-hidden="true"></span>
+          </button>
+          <button id="page-indicator" class="toolbar-button page-indicator hidden" type="button" title="Go to a page" aria-label="Go to a page">1 / 1</button>
+          <button id="fit-button" class="toolbar-button icon-button" type="button" title="Fit the page to the panel" aria-label="Fit the page to the panel">
+            <span class="codicon codicon-screen-full" aria-hidden="true"></span>
+          </button>
+          <div class="toolbar-group zoom-controls" role="group" aria-label="Zoom controls">
+            <button id="zoom-out" class="toolbar-button icon-button" type="button" title="Zoom out" aria-label="Zoom out">
+              <span class="codicon codicon-zoom-out" aria-hidden="true"></span>
+            </button>
+            <button id="zoom-reset" class="zoom-value" type="button" title="Reset zoom" aria-label="Zoom 100%, reset zoom">100%</button>
+            <button id="zoom-in" class="toolbar-button icon-button" type="button" title="Zoom in" aria-label="Zoom in">
+              <span class="codicon codicon-zoom-in" aria-hidden="true"></span>
+            </button>
+          </div>
+        </div>
+      </div>
+    </header>
+    <aside id="warnings-panel" class="warnings-panel hidden" aria-live="polite" tabindex="-1"></aside>
+    <div class="showdocx-main-area">
+      <div id="search-bar" class="showdocx-search-bar hidden" role="search" aria-label="Find in document">
+        <span class="codicon codicon-search search-icon" aria-hidden="true"></span>
+        <input id="search-input" type="text" placeholder="Find in document..." aria-label="Find in document" />
+        <button id="search-clear" class="toolbar-button icon-button hidden" type="button" title="Clear search" aria-label="Clear search">
+          <span class="codicon codicon-clear-all" aria-hidden="true"></span>
+        </button>
+        <button id="search-case" class="toolbar-button icon-button" type="button" title="Match Case" aria-label="Match Case" aria-pressed="false">
+          <span class="codicon codicon-case-sensitive" aria-hidden="true"></span>
+        </button>
+        <button id="search-whole-word" class="toolbar-button icon-button" type="button" title="Match Whole Word" aria-label="Match Whole Word" aria-pressed="false">
+          <span class="codicon codicon-whole-word" aria-hidden="true"></span>
+        </button>
+        <span id="search-count" class="search-count" role="status" aria-live="polite" aria-atomic="true">0/0</span>
+        <button id="search-prev" class="toolbar-button icon-button" type="button" title="Previous match (Shift+Enter / Shift+F3)" aria-label="Previous match">
+          <span class="codicon codicon-arrow-up" aria-hidden="true"></span>
+        </button>
+        <button id="search-next" class="toolbar-button icon-button" type="button" title="Next match (Enter / F3)" aria-label="Next match">
+          <span class="codicon codicon-arrow-down" aria-hidden="true"></span>
+        </button>
+        <button id="search-close" class="toolbar-button icon-button" type="button" title="Close search (Escape)" aria-label="Close search">
+          <span class="codicon codicon-close" aria-hidden="true"></span>
+        </button>
+      </div>
+      <aside id="outline-sidebar" class="showdocx-sidebar showdocx-outline hidden" aria-label="Document outline">
+        <div class="sidebar-header">
+          <span class="sidebar-title"><span class="codicon codicon-list-flat" aria-hidden="true"></span> Outline</span>
+          <button id="outline-close" class="toolbar-button icon-button" type="button" title="Close outline" aria-label="Close outline">
+            <span class="codicon codicon-close" aria-hidden="true"></span>
+          </button>
+        </div>
+        <nav id="outline-list" class="sidebar-content outline-list" aria-label="Document headings"></nav>
       </aside>
       <aside id="comments-sidebar" class="showdocx-sidebar showdocx-comments hidden" aria-label="Comments and changes">
         <div class="sidebar-header">
-          <span class="sidebar-title"><span class="codicon codicon-comment-discussion"></span> Comments</span>
+          <span class="sidebar-title"><span class="codicon codicon-comment-discussion" aria-hidden="true"></span> Comments</span>
           <button id="comments-close" class="toolbar-button icon-button" type="button" title="Close comments" aria-label="Close comments">
-            <span class="codicon codicon-close"></span>
+            <span class="codicon codicon-close" aria-hidden="true"></span>
           </button>
         </div>
         <div id="comments-list" class="sidebar-content comments-list"></div>
       </aside>
       <aside id="properties-sidebar" class="showdocx-sidebar showdocx-properties hidden" aria-label="Document properties">
         <div class="sidebar-header">
-          <span class="sidebar-title"><span class="codicon codicon-info"></span> Properties</span>
+          <span class="sidebar-title"><span class="codicon codicon-info" aria-hidden="true"></span> Properties</span>
           <button id="properties-close" class="toolbar-button icon-button" type="button" title="Close properties" aria-label="Close properties">
-            <span class="codicon codicon-close"></span>
+            <span class="codicon codicon-close" aria-hidden="true"></span>
           </button>
         </div>
         <div id="properties-list" class="sidebar-content properties-list"></div>
       </aside>
-      <main id="viewport" class="showdocx-viewport">
-        <div id="loading" class="showdocx-loading">
+      <main id="viewport" class="showdocx-viewport" tabindex="-1">
+        <div id="loading" class="showdocx-loading" role="status" aria-live="polite">
           <div class="spinner" aria-hidden="true"></div>
           <div id="loading-label">Waiting for document...</div>
-          <div class="progress-track"><div id="progress-bar" class="progress-bar"></div></div>
+          <div id="progress-track" class="progress-track" role="progressbar" aria-label="Loading progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><div id="progress-bar" class="progress-bar"></div></div>
         </div>
         <section id="error-state" class="showdocx-error hidden" role="alert">
           <span class="codicon codicon-error error-icon" aria-hidden="true"></span>
@@ -332,7 +694,7 @@
       </main>
     </div>
   </div>
-  <div id="context-menu" class="showdocx-context-menu hidden" role="menu"></div>
+  <div id="context-menu" class="showdocx-context-menu hidden" role="menu" aria-label="Document actions"></div>
   <script nonce="harness" src="/dist/webview/main.js"></script>
 </body>
 </html>

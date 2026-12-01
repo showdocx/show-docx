@@ -1,22 +1,28 @@
 :root {
   --showdocx-bg: var(--vscode-editor-background);
-  --showdocx-fg: var(--vscode-editor-foreground);
-  --showdocx-muted: var(--vscode-descriptionForeground);
-  --showdocx-border: var(--vscode-panel-border, color-mix(in srgb, var(--showdocx-fg) 20%, transparent));
+  --showdocx-fg: var(--vscode-editor-foreground, var(--vscode-foreground));
+  --showdocx-muted: var(--vscode-descriptionForeground, color-mix(in srgb, var(--showdocx-fg) 75%, transparent));
+  --showdocx-border: var(--vscode-panel-border, var(--vscode-contrastBorder, color-mix(in srgb, var(--showdocx-fg) 20%, transparent)));
   --showdocx-toolbar-bg: var(--vscode-titleBar-activeBackground, var(--vscode-editor-background));
-  --showdocx-toolbar-fg: var(--vscode-titleBar-activeForeground, var(--vscode-editor-foreground));
-  --showdocx-button-bg: var(--vscode-button-secondaryBackground, transparent);
-  --showdocx-button-fg: var(--vscode-button-secondaryForeground, var(--showdocx-fg));
-  --showdocx-button-hover: var(--vscode-toolbar-hoverBackground);
-  --showdocx-button-active: var(--vscode-button-background);
-  --showdocx-button-active-fg: var(--vscode-button-foreground);
+  --showdocx-toolbar-fg: var(--vscode-titleBar-activeForeground, var(--showdocx-fg));
+  --showdocx-button-fg: var(--vscode-icon-foreground, var(--showdocx-toolbar-fg));
+  --showdocx-button-hover: var(--vscode-toolbar-hoverBackground, var(--vscode-list-hoverBackground, color-mix(in srgb, currentColor 12%, transparent)));
+  --showdocx-button-active: var(--vscode-button-background, var(--vscode-actionBar-toggledBackground, #0e639c));
+  --showdocx-button-active-fg: var(--vscode-button-foreground, #ffffff);
   --showdocx-focus: var(--vscode-focusBorder);
-  --showdocx-scrollbar: var(--vscode-scrollbarSlider-background);
-  --showdocx-scrollbar-hover: var(--vscode-scrollbarSlider-hoverBackground);
+  --showdocx-scrollbar: var(--vscode-scrollbarSlider-background, color-mix(in srgb, var(--showdocx-fg) 24%, transparent));
+  --showdocx-scrollbar-hover: var(--vscode-scrollbarSlider-hoverBackground, color-mix(in srgb, var(--showdocx-fg) 42%, transparent));
   --showdocx-shadow: var(--vscode-widget-shadow, rgba(0, 0, 0, 0.28));
   --showdocx-error: var(--vscode-errorForeground);
+  --showdocx-warning-fg: var(--vscode-inputValidation-warningForeground, var(--showdocx-fg));
   --showdocx-warning-bg: var(--vscode-inputValidation-warningBackground);
   --showdocx-warning-border: var(--vscode-inputValidation-warningBorder);
+  --showdocx-find-match-bg: var(--vscode-editor-findMatchHighlightBackground, color-mix(in srgb, var(--vscode-editorWarning-foreground, #bf8803) 30%, transparent));
+  --showdocx-find-match-fg: var(--vscode-editor-findMatchHighlightForeground, inherit);
+  --showdocx-find-match-border: var(--vscode-editor-findMatchHighlightBorder, transparent);
+  --showdocx-find-current-bg: var(--vscode-editor-findMatchBackground, color-mix(in srgb, var(--showdocx-focus, #007fd4) 38%, transparent));
+  --showdocx-find-current-fg: var(--vscode-editor-findMatchForeground, inherit);
+  --showdocx-find-current-border: var(--vscode-editor-findMatchBorder, var(--showdocx-focus));
   --showdocx-font: var(--vscode-font-family, system-ui, sans-serif);
   --showdocx-font-size: var(--vscode-font-size, 13px);
 }
@@ -93,6 +99,7 @@ button {
 }
 
 .showdocx-sidebar {
+  --showdocx-button-fg: var(--vscode-icon-foreground, var(--vscode-sideBar-foreground, var(--showdocx-fg)));
   width: 260px;
   min-width: 220px;
   max-width: 380px;
@@ -116,7 +123,7 @@ button {
   font-size: 0.9em;
   text-transform: uppercase;
   letter-spacing: 0.5px;
-  color: var(--showdocx-muted);
+  color: var(--vscode-sideBarTitle-foreground, var(--vscode-sideBar-foreground, var(--showdocx-fg)));
 }
 
 .sidebar-title {
@@ -139,6 +146,78 @@ button {
   font-style: italic;
 }
 
+.sidebar-filter {
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--showdocx-border);
+}
+
+.sidebar-filter-input {
+  width: 100%;
+  padding: 4px 8px;
+  background: var(--vscode-input-background, var(--showdocx-bg));
+  color: var(--vscode-input-foreground, var(--showdocx-fg));
+  border: 1px solid var(--vscode-input-border, var(--showdocx-border));
+  border-radius: 3px;
+  font: inherit;
+  font-size: 0.85em;
+}
+
+.sidebar-filter-input:focus {
+  border-color: var(--showdocx-focus);
+}
+
+.sidebar-filter-input:focus-visible {
+  outline: 1px solid var(--showdocx-focus);
+  outline-offset: -1px;
+}
+
+.sidebar-filter-input::placeholder,
+.showdocx-search-bar input::placeholder {
+  color: var(--vscode-input-placeholderForeground, var(--showdocx-muted));
+  opacity: 1;
+}
+
+.comments-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 3px;
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--showdocx-border);
+}
+
+.comments-filter-btn,
+.comments-copy-md {
+  padding: 2px 6px;
+  font-size: 0.78em;
+  border: 1px solid var(--showdocx-border);
+  border-radius: 3px;
+  background: transparent;
+  color: var(--vscode-sideBar-foreground, var(--showdocx-fg));
+  cursor: pointer;
+}
+
+.comments-filter-btn:hover,
+.comments-copy-md:hover:not(:disabled) {
+  background: var(--showdocx-button-hover);
+}
+
+.comments-filter-btn.active {
+  background: var(--showdocx-button-active);
+  color: var(--showdocx-button-active-fg);
+  border-color: var(--vscode-contrastBorder, var(--vscode-button-border, var(--showdocx-button-active)));
+}
+
+.comments-copy-md {
+  margin-left: auto;
+  color: var(--showdocx-button-fg);
+}
+
+.comments-copy-md:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
 .outline-item {
   display: flex;
   align-items: flex-start;
@@ -148,7 +227,7 @@ button {
   background: transparent;
   border: 0;
   border-radius: 4px;
-  color: var(--showdocx-fg);
+  color: var(--vscode-sideBar-foreground, var(--showdocx-fg));
   text-align: left;
   cursor: pointer;
   font-size: 0.9em;
@@ -163,6 +242,7 @@ button {
 .outline-item.active {
   background: var(--showdocx-button-active);
   color: var(--showdocx-button-active-fg);
+  box-shadow: inset 0 0 0 1px var(--vscode-contrastBorder, transparent);
 }
 
 .outline-bullet {
@@ -173,7 +253,12 @@ button {
   margin-top: 1px;
 }
 
+.outline-item.active .outline-bullet {
+  color: inherit;
+}
+
 .outline-label {
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -181,9 +266,13 @@ button {
 
 .outline-level-1 { font-weight: 600; padding-left: 6px; }
 .outline-level-2 { padding-left: 18px; }
-.outline-level-3 { padding-left: 30px; font-size: 0.85em; color: var(--showdocx-muted); }
-.outline-level-4 { padding-left: 42px; font-size: 0.8em; color: var(--showdocx-muted); }
-.outline-level-5, .outline-level-6 { padding-left: 54px; font-size: 0.8em; color: var(--showdocx-muted); }
+.outline-level-3 { padding-left: 30px; font-size: 0.85em; color: color-mix(in srgb, var(--vscode-sideBar-foreground, var(--showdocx-fg)) 85%, var(--vscode-sideBar-background, var(--showdocx-bg))); }
+.outline-level-4 { padding-left: 42px; font-size: 0.8em; color: color-mix(in srgb, var(--vscode-sideBar-foreground, var(--showdocx-fg)) 85%, var(--vscode-sideBar-background, var(--showdocx-bg))); }
+.outline-level-5 { padding-left: 54px; font-size: 0.8em; color: color-mix(in srgb, var(--vscode-sideBar-foreground, var(--showdocx-fg)) 85%, var(--vscode-sideBar-background, var(--showdocx-bg))); }
+.outline-level-6 { padding-left: 62px; font-size: 0.8em; color: color-mix(in srgb, var(--vscode-sideBar-foreground, var(--showdocx-fg)) 85%, var(--vscode-sideBar-background, var(--showdocx-bg))); }
+.outline-level-7 { padding-left: 70px; font-size: 0.8em; color: color-mix(in srgb, var(--vscode-sideBar-foreground, var(--showdocx-fg)) 85%, var(--vscode-sideBar-background, var(--showdocx-bg))); }
+.outline-level-8 { padding-left: 78px; font-size: 0.8em; color: color-mix(in srgb, var(--vscode-sideBar-foreground, var(--showdocx-fg)) 85%, var(--vscode-sideBar-background, var(--showdocx-bg))); }
+.outline-level-9 { padding-left: 86px; font-size: 0.8em; color: color-mix(in srgb, var(--vscode-sideBar-foreground, var(--showdocx-fg)) 85%, var(--vscode-sideBar-background, var(--showdocx-bg))); }
 
 .properties-table {
   display: grid;
@@ -206,17 +295,25 @@ button {
 }
 
 .comment-card {
+  display: block;
+  width: 100%;
   padding: 8px 10px;
   margin-bottom: 8px;
   background: var(--vscode-editorWidget-background, var(--showdocx-toolbar-bg));
+  color: inherit;
   border: 1px solid var(--showdocx-border);
-  border-left: 3px solid var(--vscode-charts-blue, #3794ff);
+  border-left: 3px solid var(--vscode-textLink-foreground, var(--vscode-charts-blue, #3794ff));
   border-radius: 4px;
-  cursor: pointer;
+  text-align: left;
+  cursor: default;
   transition: border-color 120ms, background 120ms;
 }
 
-.comment-card:hover {
+.comment-card.comment-anchored {
+  cursor: pointer;
+}
+
+.comment-card.comment-anchored:hover {
   border-color: var(--showdocx-focus);
   background: var(--showdocx-button-hover);
 }
@@ -229,16 +326,35 @@ button {
   border-left-color: var(--vscode-gitDecoration-deletedResourceForeground, #f85149);
 }
 
+.comment-card.comment-reply {
+  margin-left: calc(var(--comment-depth, 1) * 14px);
+  width: calc(100% - var(--comment-depth, 1) * 14px);
+  border-left-width: 2px;
+}
+
+.comment-card.comment-resolved {
+  opacity: 0.78;
+  border-left-style: dashed;
+}
+
 .comment-header {
   display: flex;
+  flex-wrap: wrap;
   justify-content: space-between;
-  align-items: center;
+  align-items: baseline;
+  gap: 4px 6px;
   margin-bottom: 4px;
 }
 
 .comment-author {
   font-weight: 600;
   font-size: 0.85em;
+}
+
+.comment-date {
+  font-size: 0.78em;
+  color: var(--showdocx-muted);
+  flex-basis: 100%;
 }
 
 .comment-type-badge {
@@ -250,8 +366,13 @@ button {
 }
 
 .type-comment {
-  background: color-mix(in srgb, var(--vscode-charts-blue, #3794ff) 20%, transparent);
-  color: var(--vscode-charts-blue, #3794ff);
+  background: color-mix(in srgb, var(--vscode-textLink-foreground, var(--vscode-charts-blue, #3794ff)) 14%, transparent);
+  color: var(--vscode-textLink-foreground, var(--vscode-charts-blue, #3794ff));
+}
+
+.type-resolved {
+  background: color-mix(in srgb, var(--showdocx-muted) 18%, transparent);
+  color: var(--showdocx-muted);
 }
 
 .type-insertion {
@@ -264,11 +385,43 @@ button {
   color: var(--vscode-gitDecoration-deletedResourceForeground, #f85149);
 }
 
+.comment-quote {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  margin: 4px 0 6px;
+  padding: 2px 6px;
+  border-left: 2px solid var(--showdocx-border);
+  color: var(--showdocx-muted);
+  font-size: 0.82em;
+  font-style: italic;
+  line-height: 1.35;
+}
+
 .comment-body {
+  display: block;
   font-size: 0.88em;
   line-height: 1.4;
   color: var(--showdocx-fg);
+  white-space: pre-wrap;
   word-break: break-word;
+}
+
+.showdocx-annotation-flash {
+  outline: 2px solid var(--showdocx-focus);
+  outline-offset: 2px;
+  background: color-mix(in srgb, var(--showdocx-focus) 22%, transparent);
+  border-radius: 2px;
+  transition: background 300ms ease-out;
+}
+
+::highlight(showdocx-visual-comments) {
+  background-color: rgba(255, 213, 79, 0.34);
+}
+
+::highlight(showdocx-visual-comment-active) {
+  background-color: rgba(255, 160, 0, 0.48);
 }
 
 .badge {
@@ -281,8 +434,9 @@ button {
   font-size: 10px;
   font-weight: 700;
   border-radius: 8px;
-  background: var(--vscode-badge-background, #007acc);
-  color: var(--vscode-badge-foreground, #ffffff);
+  border: 1px solid var(--vscode-contrastBorder, transparent);
+  background: var(--vscode-badge-background, var(--showdocx-button-active));
+  color: var(--vscode-badge-foreground, var(--showdocx-button-active-fg));
   margin-left: 2px;
 }
 
@@ -297,7 +451,7 @@ button {
   min-width: 200px;
   max-width: 340px;
   padding: 4px;
-  background: var(--vscode-menu-background, var(--vscode-editorWidget-background, #252526));
+  background: var(--vscode-menu-background, var(--vscode-editorWidget-background, var(--showdocx-bg)));
   color: var(--vscode-menu-foreground, var(--showdocx-fg));
   border: 1px solid var(--vscode-menu-border, var(--showdocx-border));
   border-radius: 5px;
@@ -320,9 +474,15 @@ button {
 }
 
 .context-menu-item:hover,
+.context-menu-item:focus,
 .context-menu-item:focus-visible {
   background: var(--vscode-menu-selectionBackground, var(--showdocx-button-active));
   color: var(--vscode-menu-selectionForeground, var(--showdocx-button-active-fg));
+}
+
+.context-menu-item:focus-visible {
+  outline: 1px solid var(--showdocx-focus);
+  outline-offset: -1px;
 }
 
 .context-menu-separator {
@@ -332,55 +492,107 @@ button {
 }
 
 .showdocx-search-bar {
+  --showdocx-button-fg: var(--vscode-icon-foreground, var(--vscode-editorWidget-foreground, var(--showdocx-fg)));
   position: absolute;
-  top: 48px;
-  right: 24px;
+  top: 8px;
+  right: 12px;
+  max-width: calc(100% - 24px);
   z-index: 50;
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 6px;
+  gap: 4px;
   padding: 4px 8px;
-  background: var(--vscode-editorWidget-background, #252526);
+  background: var(--vscode-editorWidget-background, var(--showdocx-toolbar-bg));
   color: var(--vscode-editorWidget-foreground, var(--showdocx-fg));
   border: 1px solid var(--vscode-widget-border, var(--showdocx-border));
   border-radius: 6px;
   box-shadow: 0 4px 12px var(--showdocx-shadow);
 }
 
+.showdocx-search-bar .icon-button {
+  width: 26px;
+  min-height: 24px;
+  padding: 2px;
+}
+
+.search-icon {
+  color: var(--showdocx-button-fg);
+}
+
 .showdocx-search-bar input {
-  min-width: 180px;
+  flex: 1 1 180px;
+  min-width: min(120px, 100%);
   padding: 4px 8px;
-  background: var(--vscode-input-background, transparent);
-  color: var(--vscode-input-foreground, inherit);
+  background: var(--vscode-input-background, var(--showdocx-bg));
+  color: var(--vscode-input-foreground, var(--showdocx-fg));
   border: 1px solid var(--vscode-input-border, var(--showdocx-border));
   border-radius: 3px;
   font: inherit;
   font-size: 0.9em;
-  outline: none;
 }
 
 .showdocx-search-bar input:focus {
   border-color: var(--showdocx-focus);
 }
 
+.showdocx-search-bar input:focus-visible {
+  outline: 1px solid var(--showdocx-focus);
+  outline-offset: -1px;
+}
+
+.showdocx-search-bar.search-no-matches input {
+  border-color: var(--vscode-inputValidation-errorBorder, var(--showdocx-error));
+}
+
 .search-count {
   font-size: 0.85em;
-  color: var(--showdocx-muted);
+  color: var(--vscode-editorWidget-foreground, var(--showdocx-muted));
   min-width: 36px;
   text-align: center;
 }
 
+.showdocx-search-bar.search-no-matches .search-count {
+  color: var(--showdocx-error);
+  font-weight: 600;
+}
+
 mark.showdocx-search-match {
-  background: rgba(255, 235, 59, 0.45);
-  color: inherit;
+  background: var(--showdocx-find-match-bg);
+  color: var(--showdocx-find-match-fg);
+  box-shadow: inset 0 0 0 1px var(--showdocx-find-match-border);
   border-radius: 2px;
   padding: 0 1px;
 }
 
 mark.showdocx-search-current {
+  background: var(--showdocx-find-current-bg);
+  color: var(--showdocx-find-current-fg);
+  outline: 2px solid var(--showdocx-find-current-border);
+}
+
+.visual-container mark.showdocx-search-match {
+  background: rgba(255, 235, 59, 0.55);
+  color: #000000;
+  box-shadow: none;
+}
+
+.visual-container mark.showdocx-search-current {
   background: rgba(255, 152, 0, 0.85);
-  color: #000;
+  color: #000000;
   outline: 2px solid var(--showdocx-focus);
+}
+
+/* Dark page theme inverts luminance, so dark pre-filter amber tones become bright highlights with dark text. */
+.showdocx-app[data-page-theme="dark"] .visual-container mark.showdocx-search-match {
+  background: rgba(110, 95, 0, 0.88);
+  color: #ffffff;
+}
+
+.showdocx-app[data-page-theme="dark"] .visual-container mark.showdocx-search-current {
+  background: rgba(100, 48, 0, 0.94);
+  color: #ffffff;
+  outline: 2px solid #003a75;
 }
 
 del, .docx-del {
@@ -395,13 +607,38 @@ ins, .docx-ins {
   background: color-mix(in srgb, var(--vscode-gitDecoration-addedResourceForeground, #3fb950) 15%, transparent);
 }
 
+.visual-container del,
+.visual-container .docx-del {
+  color: #a8201a;
+  background: rgba(168, 32, 26, 0.14);
+}
+
+.visual-container ins,
+.visual-container .docx-ins {
+  color: #116329;
+  background: rgba(17, 99, 41, 0.14);
+}
+
+.showdocx-app[data-page-theme="dark"] .visual-container del,
+.showdocx-app[data-page-theme="dark"] .visual-container .docx-del {
+  color: #a8201a;
+  background: rgba(168, 32, 26, 0.22);
+}
+
+.showdocx-app[data-page-theme="dark"] .visual-container ins,
+.showdocx-app[data-page-theme="dark"] .visual-container .docx-ins {
+  color: #116329;
+  background: rgba(17, 99, 41, 0.22);
+}
+
 .showdocx-toolbar {
   z-index: 10;
   display: flex;
   flex: none;
+  flex-wrap: wrap;
   min-height: 42px;
   align-items: center;
-  gap: 8px;
+  gap: 6px 8px;
   padding: 5px 10px;
   color: var(--showdocx-toolbar-fg);
   background: var(--showdocx-toolbar-bg);
@@ -418,13 +655,14 @@ ins, .docx-ins {
 }
 
 .toolbar-file {
+  flex: 0 1 auto;
   min-width: 0;
   max-width: min(36vw, 440px);
   gap: 7px;
 }
 
 .toolbar-file > .codicon {
-  color: var(--vscode-charts-blue, #3794ff);
+  color: var(--vscode-textLink-foreground, var(--vscode-charts-blue, currentColor));
 }
 
 .file-name {
@@ -437,23 +675,44 @@ ins, .docx-ins {
 
 .file-size {
   flex: none;
-  color: var(--showdocx-muted);
+  color: color-mix(in srgb, var(--showdocx-toolbar-fg) 85%, var(--showdocx-toolbar-bg));
   font-size: 0.9em;
 }
 
 .toolbar-group {
+  flex: none;
+  flex-wrap: wrap;
+  max-width: 100%;
   gap: 2px;
   padding: 2px;
   border: 1px solid var(--showdocx-border);
   border-radius: 5px;
 }
 
-.toolbar-spacer {
-  flex: 1;
+.toolbar-actions {
+  margin-left: auto;
+  display: flex;
+  flex: 0 0 auto;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+  max-width: 100%;
+}
+
+.toolbar-right {
+  margin-left: auto;
+  display: flex;
+  flex: 0 0 auto;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+  max-width: 100%;
 }
 
 .toolbar-button,
 .zoom-value {
+  flex: none;
+  white-space: nowrap;
   min-height: 28px;
   justify-content: center;
   gap: 5px;
@@ -465,26 +724,45 @@ ins, .docx-ins {
   cursor: pointer;
 }
 
-.toolbar-button:hover,
-.zoom-value:hover {
+.toolbar-button:hover:where(:not(:disabled)),
+.zoom-value:hover:where(:not(:disabled)) {
+  outline: 1px dashed var(--vscode-toolbar-hoverOutline, transparent);
+  outline-offset: -1px;
   background: var(--showdocx-button-hover);
 }
 
 .toolbar-button.active {
+  box-shadow: inset 0 0 0 1px var(--vscode-contrastBorder, transparent);
   color: var(--showdocx-button-active-fg);
   background: var(--showdocx-button-active);
 }
 
+.toolbar-button.copied,
+.comments-copy-md.copied {
+  color: var(--vscode-gitDecoration-addedResourceForeground, var(--showdocx-button-active-fg));
+}
+
 .toolbar-button:focus-visible,
 .zoom-value:focus-visible,
-.primary-button:focus-visible {
+.primary-button:focus-visible,
+.comments-filter-btn:focus-visible,
+.comments-copy-md:focus-visible,
+.comment-card.comment-anchored:focus-visible,
+.outline-item:focus-visible {
   outline: 1px solid var(--showdocx-focus);
   outline-offset: 1px;
 }
 
-.toolbar-button:disabled {
+.toolbar-button:disabled,
+.zoom-value:disabled {
   cursor: wait;
   opacity: 0.55;
+}
+
+.showdocx-toolbar[data-toolbar-locked="true"] .toolbar-button:disabled,
+.showdocx-toolbar[data-toolbar-locked="true"] .zoom-value:disabled {
+  cursor: not-allowed;
+  opacity: 0.45;
 }
 
 .icon-button {
@@ -494,12 +772,15 @@ ins, .docx-ins {
 
 #warnings-button {
   width: auto;
-  color: var(--vscode-list-warningForeground, #cca700);
+  color: var(--vscode-list-warningForeground, var(--vscode-editorWarning-foreground, var(--showdocx-toolbar-fg)));
+}
+
+#warning-count {
+  color: var(--showdocx-toolbar-fg);
 }
 
 .zoom-value {
   min-width: 54px;
-  color: var(--showdocx-fg);
 }
 
 .warnings-panel {
@@ -508,7 +789,7 @@ ins, .docx-ins {
   max-height: 150px;
   overflow: auto;
   padding: 10px 16px;
-  color: var(--showdocx-fg);
+  color: var(--showdocx-warning-fg);
   background: var(--showdocx-warning-bg, var(--showdocx-bg));
   border-bottom: 1px solid var(--showdocx-warning-border, var(--showdocx-border));
 }
@@ -537,9 +818,22 @@ ins, .docx-ins {
     var(--showdocx-bg);
 }
 
+.showdocx-viewport:focus {
+  outline: none;
+}
+
+.showdocx-viewport:focus-visible {
+  outline: 2px solid var(--showdocx-focus);
+  outline-offset: -2px;
+}
+
 .zoom-frame {
   width: 100%;
   min-height: 100%;
+}
+
+.zoom-frame.measuring {
+  visibility: hidden;
 }
 
 .zoom-surface {
@@ -556,7 +850,15 @@ ins, .docx-ins {
 }
 
 .visual-container {
+  /* contain: layout turns overflow past this box into ink overflow, which
+     would hide horizontal scrollbars when a zoomed page exceeds the viewport.
+     Sizing the box to fit-content (at least 100% wide so narrower pages stay
+     centered) keeps zoomed pages inside its border-box so the viewport scrolls. */
+  min-width: 100%;
+  width: fit-content;
   padding-bottom: 32px;
+  contain: layout style;
+  isolation: isolate;
 }
 
 .visual-container .showdocx-visual-wrapper {
@@ -572,10 +874,44 @@ ins, .docx-ins {
   filter: var(--showdocx-page-filter);
 }
 
+.showdocx-app[data-page-theme="dark"] .visual-container .showdocx-visual-wrapper > section.showdocx-visual {
+  border: 1px solid var(--showdocx-border);
+}
+
+body.vscode-high-contrast .visual-container .showdocx-visual-wrapper > section.showdocx-visual {
+  border: 1px solid var(--vscode-contrastBorder, var(--showdocx-border));
+}
+
+body.vscode-high-contrast:not(.vscode-high-contrast-light) .showdocx-app[data-page-theme="dark"] .visual-container .showdocx-visual-wrapper > section.showdocx-visual {
+  border: 1px solid color-mix(in srgb, var(--vscode-contrastBorder, #6fc3df) 45%, #000000);
+}
+
 .showdocx-app[data-page-theme="dark"] .visual-container img,
 .showdocx-app[data-page-theme="dark"] .visual-container svg,
-.showdocx-app[data-page-theme="dark"] .visual-container video {
+.showdocx-app[data-page-theme="dark"] .visual-container video,
+.showdocx-app[data-page-theme="dark"] .visual-container iframe {
   filter: invert(1) hue-rotate(180deg);
+}
+
+.visual-container .showdocx-visual-comment-popover {
+  right: 12px;
+  left: auto;
+  width: min(30ch, calc(100% - 24px));
+  max-width: calc(100% - 24px);
+  box-sizing: border-box;
+  overflow-wrap: anywhere;
+  color: #1f1f1f;
+  background: #ffffff;
+  border: 1px solid rgba(0, 0, 0, 0.22);
+}
+
+.visual-container .showdocx-visual-comment-popover.popover-above {
+  transform: translateY(-100%);
+}
+
+.visual-container .showdocx-visual-comment-author,
+.visual-container .showdocx-visual-comment-date {
+  color: #595959;
 }
 
 .visual-container .showdocx-visual-wrapper .showdocx-visual_toc-1,
@@ -591,9 +927,16 @@ ins, .docx-ins {
   margin: 0 auto;
   padding: 48px 44px 80px;
   color: var(--showdocx-fg);
-  font-family: var(--vscode-editor-font-family, var(--showdocx-font));
+  font-family: var(--showdocx-font);
   font-size: calc(var(--showdocx-font-size) + 2px);
   line-height: 1.75;
+  contain: layout style;
+  isolation: isolate;
+}
+
+.showdocx-text pre,
+.showdocx-text code {
+  font-family: var(--vscode-editor-font-family, ui-monospace, monospace);
 }
 
 .showdocx-text h1,
@@ -682,10 +1025,14 @@ ins, .docx-ins {
   height: auto;
 }
 
-.showdocx-text table {
-  display: block;
+.showdocx-text .table-scroll {
   width: 100%;
   overflow-x: auto;
+}
+
+.showdocx-text table {
+  display: table;
+  width: 100%;
   border-collapse: collapse;
 }
 
@@ -699,7 +1046,7 @@ ins, .docx-ins {
 }
 
 .showdocx-text th {
-  background: var(--vscode-editorWidget-background);
+  background: var(--vscode-editorWidget-background, var(--showdocx-toolbar-bg));
 }
 
 .showdocx-text blockquote {
@@ -713,6 +1060,8 @@ ins, .docx-ins {
 .showdocx-error {
   position: absolute;
   inset: 0;
+  z-index: 20;
+  background: var(--showdocx-bg);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -765,15 +1114,15 @@ ins, .docx-ins {
 .primary-button {
   min-height: 32px;
   padding: 5px 14px;
-  color: var(--vscode-button-foreground);
-  background: var(--vscode-button-background);
-  border: 0;
+  color: var(--showdocx-button-active-fg);
+  background: var(--showdocx-button-active);
+  border: 1px solid var(--vscode-button-border, transparent);
   border-radius: 3px;
   cursor: pointer;
 }
 
 .primary-button:hover {
-  background: var(--vscode-button-hoverBackground);
+  background: var(--vscode-button-hoverBackground, var(--showdocx-button-hover));
 }
 
 .hidden {
@@ -802,12 +1151,37 @@ ins, .docx-ins {
 @media (max-width: 680px) {
   .file-size,
   .mode-button span:not(.codicon),
-  #export-button span:not(.codicon) {
+  .export-controls .toolbar-button span:not(.codicon) {
     display: none;
+  }
+
+  .mode-button,
+  .export-controls .toolbar-button {
+    width: 30px;
+    padding-inline: 4px;
   }
 
   .toolbar-file {
     max-width: 32vw;
+  }
+
+  .showdocx-sidebar {
+    position: absolute;
+    top: 0;
+    left: 0;
+    bottom: 0;
+    width: min(260px, 85%);
+    min-width: 0;
+    max-width: calc(100% - 24px);
+    z-index: 30;
+    box-shadow: 4px 0 16px var(--showdocx-shadow);
+  }
+
+  .showdocx-search-bar {
+    right: 8px;
+    max-width: calc(100% - 16px);
+    /* Stay below the drawer sidebar (z-index 30) so its header remains clickable. */
+    z-index: 25;
   }
 
   .showdocx-text {
@@ -817,28 +1191,112 @@ ins, .docx-ins {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .progress-bar {
+  html,
+  .showdocx-viewport {
+    scroll-behavior: auto;
+  }
+
+  .progress-bar,
+  .outline-item,
+  .comment-card,
+  .showdocx-annotation-flash {
     transition: none;
   }
 
   .spinner {
-    animation-duration: 1.8s;
+    animation: none;
   }
 }
 
 @media (forced-colors: active) {
   .showdocx-toolbar,
   .toolbar-group,
+  .showdocx-search-bar,
+  .showdocx-sidebar,
+  .showdocx-context-menu,
+  .warnings-panel,
+  .sidebar-filter-input,
+  .showdocx-search-bar input,
+  .comments-filter-btn,
+  .comments-copy-md,
+  .comment-card,
+  .comment-type-badge,
+  .badge,
   .visual-container .showdocx-visual-wrapper > section.showdocx-visual,
+  .visual-container .showdocx-visual-comment-popover,
   .showdocx-text th,
   .showdocx-text td {
     border: 1px solid CanvasText;
   }
 
+  .visual-container .showdocx-visual-comment-popover {
+    background: Canvas;
+    color: CanvasText;
+  }
+
+  .context-menu-separator {
+    background: CanvasText;
+  }
+
   .toolbar-button.active,
+  .comments-filter-btn.active,
+  .outline-item.active,
+  .context-menu-item:hover,
+  .context-menu-item:focus,
+  .context-menu-item:focus-visible,
   .primary-button {
+    forced-color-adjust: none;
     color: HighlightText;
     background: Highlight;
+    border-color: Highlight;
+  }
+
+  .comment-card.comment-anchored:hover,
+  .comment-card.comment-anchored:focus-visible {
+    border-color: Highlight;
+    outline: 2px solid Highlight;
+    outline-offset: 1px;
+  }
+
+  mark.showdocx-search-match {
+    forced-color-adjust: none;
+    background: Mark;
+    color: MarkText;
+    outline: 1px solid CanvasText;
+  }
+
+  mark.showdocx-search-current {
+    forced-color-adjust: none;
+    background: Highlight;
+    color: HighlightText;
+    outline: 2px solid CanvasText;
+  }
+
+  .showdocx-annotation-flash {
+    outline: 2px solid Highlight;
+  }
+
+  ::highlight(showdocx-visual-comments) {
+    background-color: Mark;
+    color: MarkText;
+  }
+
+  ::highlight(showdocx-visual-comment-active) {
+    background-color: Highlight;
+    color: HighlightText;
+  }
+
+  .toolbar-button:focus-visible,
+  .zoom-value:focus-visible,
+  .primary-button:focus-visible,
+  .comments-filter-btn:focus-visible,
+  .comments-copy-md:focus-visible,
+  .outline-item:focus-visible,
+  .sidebar-filter-input:focus-visible,
+  .showdocx-search-bar input:focus-visible,
+  .showdocx-viewport:focus-visible {
+    outline: 2px solid Highlight;
+    outline-offset: 1px;
   }
 
   .spinner {
@@ -857,7 +1315,8 @@ ins, .docx-ins {
 
   .visual-container img,
   .visual-container svg,
-  .visual-container video {
+  .visual-container video,
+  .visual-container iframe {
     filter: none !important;
   }
 
@@ -884,6 +1343,7 @@ ins, .docx-ins {
   .render-container {
     overflow: visible !important;
     position: static !important;
+    min-width: 0 !important;
     width: auto !important;
     height: auto !important;
     transform: none !important;
@@ -891,6 +1351,8 @@ ins, .docx-ins {
     margin: 0 !important;
     background: white !important;
     color: black !important;
+    contain: none !important;
+    isolation: auto !important;
   }
   
   /* Reset page shadow and background for docx pages */
