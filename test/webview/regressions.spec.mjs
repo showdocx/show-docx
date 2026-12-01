@@ -64,6 +64,7 @@ async function cssDocument({
   bulletStyle, bulletSource = 'rIdBullet', pictureId = '2',
   numRef = numId, abstractRef = abstractId, paragraphLevel = level,
   format = 'decimal', levelText = '%1.',
+  basedOn, extraStyles = '', extraBody = '',
 } = {}) {
   const zip = await JSZip.loadAsync(await themeDocument());
   const namespace = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"';
@@ -76,14 +77,18 @@ async function cssDocument({
     + `<w:p><w:pPr><w:numPr><w:ilvl w:val="${xmlAttribute(paragraphLevel)}"/>`
     + `<w:numId w:val="${xmlAttribute(numRef)}"/></w:numPr></w:pPr>`
     + '<w:r><w:t>Numbered probe</w:t></w:r></w:p>'
+    + extraBody
     + '<w:sectPr><w:pgSz w:w="12240" w:h="15840"/></w:sectPr>'
     + '</w:body></w:document>');
   zip.file('word/styles.xml', `<w:styles ${namespace}>`
     + `<w:style w:type="paragraph" w:styleId="${xmlAttribute(styleId)}">`
+    + (basedOn === undefined ? '' : `<w:basedOn w:val="${xmlAttribute(basedOn)}"/>`)
     + `<w:rPr><w:rFonts${fonts}/><w:sz w:val="${xmlAttribute(size)}"/>`
     + (colorTheme === undefined ? '<w:color w:val="123456"/>'
       : `<w:color w:themeColor="${xmlAttribute(colorTheme)}"/>`)
-    + '</w:rPr></w:style></w:styles>');
+    + '</w:rPr></w:style>'
+    + extraStyles
+    + '</w:styles>');
   zip.file('word/numbering.xml', `<w:numbering ${namespace} `
     + 'xmlns:v="urn:schemas-microsoft-com:vml" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">'
     + (bulletStyle === undefined ? '' : `<w:numPicBullet w:numPicBulletId="${xmlAttribute(pictureId)}">`
@@ -295,6 +300,46 @@ for (const extension of ['js', 'mjs']) {
         .evaluate((element) => getComputedStyle(element).color)).toBe('rgb(18, 52, 86)');
     });
   }
+
+  // A plain object for a map would find Object's own members under these names.
+  for (const reference of ['constructor', '__proto__', 'toString']) {
+    for (const defined of [false, true]) {
+      test(`renders a style based on ${defined ? 'a style named' : 'a missing'} ${reference} in dist ${extension}`, async ({ page }) => {
+        await useBundle(page, extension);
+        await openCssDocument(page, {
+          basedOn: reference,
+          extraStyles: defined
+            ? `<w:style w:type="paragraph" w:styleId="${reference}"><w:pPr><w:jc w:val="center"/></w:pPr></w:style>`
+            : '',
+        });
+        const probe = page.locator('#visual-container p').first();
+        expect(await probe.locator('span').evaluate((element) => getComputedStyle(element).color)).toBe('rgb(18, 52, 86)');
+        expect(await probe.evaluate((element) => getComputedStyle(element).textAlign)).toBe(defined ? 'center' : 'start');
+      });
+    }
+  }
+
+  test(`bounds how deeply VML shapes nest in dist ${extension}`, async ({ page }) => {
+    await useBundle(page, extension);
+    const levels = 100;
+    await openCssDocument(page, {
+      extraBody: '<w:p><w:r><w:pict xmlns:v="urn:schemas-microsoft-com:vml">'
+        + '<v:shape style="width:10pt;height:10pt">'.repeat(levels) + '</v:shape>'.repeat(levels)
+        + '</w:pict></w:r><w:r><w:t>After the shapes</w:t></w:r></w:p>',
+    });
+    await expect(page.locator('#visual-container')).toContainText('After the shapes');
+    const depth = await page.locator('#visual-container').evaluate((container) => {
+      let deepest = 0;
+      for (const group of container.querySelectorAll('svg g')) {
+        let nested = 0;
+        for (let node = group; node && node.localName === 'g'; node = node.parentElement) {nested += 1;}
+        deepest = Math.max(deepest, nested);
+      }
+      return deepest;
+    });
+    expect(depth).toBeGreaterThan(0);
+    expect(depth).toBeLessThanOrEqual(32);
+  });
 
   for (const field of ['numId', 'abstractId', 'level', 'pictureId', 'start']) {
     test(`rejects malformed numbering ${field} in dist ${extension}`, async ({ page }) => {
@@ -618,3 +663,58 @@ for (const mode of ['visual', 'text']) {
     await expect(page.locator('mark.showdocx-search-match')).toHaveCount(0);
   });
 }
+
+test('contains hostile VML inline styles and obfuscated CSS URL bypasses (O3)', async ({ page }) => {
+  await openCssDocument(page, {
+    extraBody: '<w:p><w:r><w:pict xmlns:v="urn:schemas-microsoft-com:vml">'
+      + '<v:shape style="position:fixed;inset:0;z-index:2147483647;width:100vw;height:100vh;width:20pt;height:10pt"/>'
+      + '</w:pict></w:r></w:p>',
+  });
+  const svgStyle = await page.locator('#visual-container svg').first().getAttribute('style') ?? '';
+  expect(svgStyle).not.toMatch(/fixed|inset|z-index|100vw|100vh/i);
+  const containment = await page.locator('#visual-container').evaluate((el) => ({
+    contain: getComputedStyle(el).contain,
+    isolation: getComputedStyle(el).isolation,
+  }));
+  expect(containment.contain).toContain('layout');
+  expect(containment.isolation).toBe('isolate');
+
+  await page.evaluate(() => {
+    const style = document.createElement('style');
+    style.textContent = '@\\69mport "https://remote.invalid/a.css";\n'
+      + '.obf { background: u/**/rl(https://remote.invalid/1.png); mask: \\75rl("https://remote.invalid/2.png"); }';
+    document.getElementById('showdocx-docx-styles').appendChild(style);
+  });
+  const html = await exportPdf(page);
+  expect(html).not.toMatch(/remote\.invalid/i);
+});
+
+test('applies strict URI sanitization to Text-mode HTML export and adds external link title previews (D1, O26)', async ({ page }) => {
+  const zip = await JSZip.loadAsync(await themeDocument());
+  const wNs = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"';
+  const rNs = 'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"';
+  zip.file('word/document.xml', `<w:document ${wNs} ${rNs}><w:body>`
+    + '<w:p><w:hyperlink r:id="rIdWeb"><w:r><w:t>Web link</w:t></w:r></w:hyperlink></w:p>'
+    + '<w:p><w:hyperlink r:id="rIdTel"><w:r><w:t>Phone link</w:t></w:r></w:hyperlink></w:p>'
+    + '<w:p><w:hyperlink r:id="rIdFtp"><w:r><w:t>FTP link</w:t></w:r></w:hyperlink></w:p>'
+    + '<w:sectPr><w:pgSz w:w="12240" w:h="15840"/></w:sectPr></w:body></w:document>');
+  zip.file('word/_rels/document.xml.rels', '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+    + '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+    + '<Relationship Id="rIdWeb" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink" Target="https://example.com/spec" TargetMode="External"/>'
+    + '<Relationship Id="rIdTel" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink" Target="tel:+15551234567" TargetMode="External"/>'
+    + '<Relationship Id="rIdFtp" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink" Target="ftp://files.example.com/a.docx" TargetMode="External"/>'
+    + '</Relationships>');
+
+  await serveDocument(page, 'strict-text-links.docx', await zip.generateAsync({ type: 'nodebuffer' }));
+  await page.goto('/scripts/webview-harness.html?fixture=strict-text-links.docx&mode=text');
+  await expect(page.locator('#text-container')).toContainText('Web link');
+  await expect(page.locator('#text-container a[href="https://example.com/spec"]')).toHaveAttribute('title', 'https://example.com/spec');
+
+  await page.locator('#export-button').click();
+  await expect.poll(() => page.evaluate(() => window.__showDocxTest.messages
+    .some((message) => message.type === 'exportHtml'))).toBe(true);
+  const textHtml = await page.evaluate(() => window.__showDocxTest.messages
+    .findLast((message) => message.type === 'exportHtml').html);
+  expect(textHtml).toContain('https://example.com/spec');
+  expect(textHtml).not.toMatch(/href="(?:tel|ftp):/i);
+});

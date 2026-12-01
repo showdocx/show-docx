@@ -1,5 +1,6 @@
 import * as path from 'node:path';
 import * as vscode from 'vscode';
+import { isSameFilePath } from './diff/diffLabels';
 
 /** Characters a glob reads as syntax: wildcards, ranges and alternations. */
 const GLOB_SYNTAX = /[*?[\]{}]/;
@@ -19,6 +20,34 @@ export function watchPatternFor(uri: vscode.Uri): vscode.RelativePattern {
   return new vscode.RelativePattern(folder, GLOB_SYNTAX.test(fileName) ? '*' : fileName);
 }
 
+/**
+ * Whether a file event is about the watched file. On Windows the same file can
+ * arrive spelled with another case — `C:\Docs\Spec.docx` opened, the watcher
+ * reporting `c:\docs\spec.docx` — and comparing URI strings would drop the
+ * event. Local paths are compared the way the platform compares them.
+ */
+export function isWatchedUri(
+  candidate: vscode.Uri,
+  watched: vscode.Uri,
+  platform: string = process.platform,
+): boolean {
+  if (candidate.scheme === 'file' && watched.scheme === 'file') {
+    return candidate.authority.toLowerCase() === watched.authority.toLowerCase()
+      && isSameFilePath(candidate.fsPath, watched.fsPath, platform);
+  }
+  return candidate.toString() === watched.toString();
+}
+
+export interface WatchFileOptions {
+  /**
+   * Called, at once, when the file is deleted. Without it a deletion counts as
+   * a change. A change still pending from before the deletion is dropped; a
+   * file that comes back, as it does when an editor saves by replacing it, is
+   * reported as a change again.
+   */
+  readonly onDelete?: () => void;
+}
+
 /** Collapses the burst of file events one external save produces into one call. */
 const WATCH_DEBOUNCE_MS = 250;
 
@@ -30,33 +59,41 @@ const WATCH_DEBOUNCE_MS = 250;
  * full reload, and a partially written file can even pass the signature check
  * and flash a corruption error.
  */
-export function watchFile(uri: vscode.Uri, onChange: () => void): vscode.Disposable {
+export function watchFile(
+  uri: vscode.Uri,
+  onChange: () => void,
+  options: WatchFileOptions = {},
+): vscode.Disposable {
   const watcher = vscode.workspace.createFileSystemWatcher(watchPatternFor(uri));
-  const matches = (candidate: vscode.Uri) => candidate.toString() === uri.toString();
+  const matches = (candidate: vscode.Uri) => isWatchedUri(candidate, uri);
 
   let pending: ReturnType<typeof setTimeout> | undefined;
-  const schedule = () => {
+  const cancel = () => {
     if (pending) {
       clearTimeout(pending);
+      pending = undefined;
     }
+  };
+  const schedule = () => {
+    cancel();
     pending = setTimeout(() => {
       pending = undefined;
       onChange();
     }, WATCH_DEBOUNCE_MS);
   };
+  const { onDelete } = options;
+  const deleted = onDelete
+    ? () => {
+      cancel();
+      onDelete();
+    }
+    : schedule;
 
   return vscode.Disposable.from(
     watcher,
     watcher.onDidChange((candidate) => matches(candidate) && schedule()),
     watcher.onDidCreate((candidate) => matches(candidate) && schedule()),
-    watcher.onDidDelete((candidate) => matches(candidate) && schedule()),
-    {
-      dispose: () => {
-        if (pending) {
-          clearTimeout(pending);
-          pending = undefined;
-        }
-      },
-    },
+    watcher.onDidDelete((candidate) => matches(candidate) && deleted()),
+    { dispose: cancel },
   );
 }

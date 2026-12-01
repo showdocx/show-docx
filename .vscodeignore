@@ -19,11 +19,30 @@ playwright.config.mjs
 implementation_plan.md
 media/icon-source.png
 media/banner.svg
+# README images: vsce rewrites their relative links to the repository, so the
+# Marketplace page shows them without the VSIX carrying them.
+media/banner.jpg
+media/viewer-preview.png
+media/page-theme-dark.png
 # Kept in the repository for documentation, but nothing references them from the
 # packaged extension, so users should not download them on every update.
 media/screenshots/**
 media/docx-icon.svg
 scratch/**
+coverage/**
+.vscode-test/**
+.devcontainer/**
+docs/**
+.c8rc.json
+.mocharc.json
+.editorconfig
+.gitattributes
+.nvmrc
+*.vsix
+*.sha256
+CONTRIBUTING.md
+CODE_OF_CONDUCT.md
+SUPPORT.md
 BULGULAR.md
 KOD_INCELEMESI.md
 CLAUDE.md

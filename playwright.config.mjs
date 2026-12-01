@@ -16,6 +16,10 @@ export default defineConfig({
     baseURL: origin,
     browserName: 'chromium',
     headless: true,
+    // Kept for failures only, so CI can upload them (see ci.yml) without
+    // slowing or bloating passing runs.
+    trace: 'retain-on-failure',
+    screenshot: 'only-on-failure',
   },
   webServer: {
     command: 'node ./scripts/serve-webview.mjs',

@@ -1,0 +1,4 @@
+{
+  "spec": ["dist-test/test/unit/**/*.test.js"],
+  "node-option": ["enable-source-maps"]
+}

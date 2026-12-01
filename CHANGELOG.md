@@ -2,6 +2,34 @@
 
 All notable changes to ShowDocx are documented in this file.
 
+## [Unreleased]
+
+## [1.3.0] - 2026-12-01
+
+### Added
+
+- **Compare with Revision...** picks an earlier commit of a document and compares it with the working tree, from the Explorer, the editor title bar or the Command Palette. Both it and **Compare with HEAD** follow committed renames (`git log --follow`) and staged renames (`git mv`).
+- **Compare two documents without git.** Select two Word files in the Explorer and choose **Compare Selected Documents**, or use **Select for Compare** on one and **Compare with Selected** on the other. This does not run `git` and works in restricted workspaces.
+- **Source Control menu.** Right-clicking a changed Word document in the Source Control view offers a ShowDocx submenu with **Open with ShowDocx**, **Compare with HEAD** and **Compare with Revision...**. **Open with ShowDocx** is also available on a ShowDocx diff tab.
+- **Virtual workspaces.** ShowDocx declares limited support: opening, rendering, workspace search, comments, properties and chat work wherever the filesystem provider allows reads. The README documents what changes in remote and virtual workspaces, and has a new Troubleshooting section.
+- **Viewer.** The outline can be filtered and follows the reading position; search has **Match Case** and **Whole Word** options, `F3` navigation, a clear button and feedback when nothing matches; the comments panel filters open, resolved and tracked-change entries and can copy them; the context menu copies a table as Markdown or TSV, or the whole document as Markdown; trackpad zoom keeps the reading position.
+- **Language model tool.** `showdocx_readDocx` describes all four document types (`.docx`, `.docm`, `.dotx`, `.dotm`) and takes an `includeAnnotations` option that appends reviewer comments and tracked changes (on by default).
+
+### Security
+
+- **More settings are ignored from an untrusted workspace.** `showDocx.maxFileSizeMb` and `showDocx.retainHiddenTabs` join the restricted settings, so a repository's own `.vscode/settings.json` cannot raise the size limit or keep hidden documents rendered in Restricted Mode.
+
+### Changed
+
+- **Activation.** ShowDocx no longer activates on startup; it activates when the workspace contains a Word document, when a ShowDocx diff is opened, or when its language model tool is called.
+- **Settings scopes.** Every setting declares a scope. `showDocx.autoReload`, `showDocx.exportLocation`, `showDocx.markdownMirror` and `showDocx.markdownMirrorDirectory` can be set per workspace folder; the others apply to the window.
+- **Accessibility and themes.** The toolbar, outline, comments panel and context menu have ARIA roles and full keyboard navigation, honour reduced motion, and are styled for light and high-contrast themes.
+- **Marketplace listing.** A new description, the `AI` and `Chat` categories, more keywords, and Marketplace Q&A.
+- **Smaller VSIX.** The three README images (about 258 KB) are no longer packaged; the Marketplace page still shows them from the repository. `npm run verify:package-files` now allows only `media/icon.png` and enforces size limits.
+- **Dependencies.** `dompurify` requires `^3.4.17`; `@types/node` is aligned with the Node 18 runtime of VS Code 1.85 (`^18.19`); `@typescript-eslint/parser` and `eslint-plugin` are on one version; ESLint 10, `@vscode/vsce` 4 and Mocha 11.8 are used for development. `@xmldom/xmldom` is still bundled twice (0.9 for ShowDocx, 0.8 inside `mammoth`, which does not work with 0.9); the reason for each `overrides` entry is documented in `docs/releases.md`.
+- **Build and release tooling.** `npm run verify` builds once instead of five times; `npm run package` checks the package contents after the final build; CI uploads Playwright traces, screenshots and Extension Host logs when a job fails. The release workflow runs the full CI matrix, requires a matching CHANGELOG section, uses it as the release notes, attests build provenance, and publishes to the Marketplace and Open VSX only when their tokens are configured. Local VS Code is used for tests only with `SHOWDOCX_USE_LOCAL_VSCODE=1`.
+- **Developer environment.** Development and CI use Node 22, which `@vscode/vsce` 4 requires. Added `.nvmrc`, `engines.node`, a dev container, `.editorconfig`, `.gitattributes`, recommended extensions, a working esbuild problem matcher for the watch task, a `clean` script, and unit-test coverage with `c8` (`npm run test:coverage`). The redundant `onCustomEditor` activation event was removed.
+
 ## [1.2.4] - 2026-10-17
 
 ### Changed
@@ -227,3 +255,15 @@ All notable changes to ShowDocx are documented in this file.
 - Browser-level coverage for rendering, mode switching, zoom, export, printing, and chunked transfers.
 - Validated automatic reloads that preserve the last valid preview when a file becomes unavailable or invalid.
 - Public releases on GitHub and the Visual Studio Marketplace.
+
+[Unreleased]: https://github.com/showdocx/show-docx/compare/v1.3.0...HEAD
+[1.3.0]: https://github.com/showdocx/show-docx/compare/v1.2.4...v1.3.0
+[1.2.4]: https://github.com/showdocx/show-docx/compare/v1.2.3...v1.2.4
+[1.2.3]: https://github.com/showdocx/show-docx/compare/v1.2.2...v1.2.3
+[1.2.2]: https://github.com/showdocx/show-docx/compare/v1.2.1...v1.2.2
+[1.2.1]: https://github.com/showdocx/show-docx/compare/v1.2.0...v1.2.1
+[1.2.0]: https://github.com/showdocx/show-docx/compare/v1.1.1...v1.2.0
+[1.1.1]: https://github.com/showdocx/show-docx/compare/v1.1.0...v1.1.1
+[1.1.0]: https://github.com/showdocx/show-docx/compare/v1.0.0...v1.1.0
+[1.0.1]: https://github.com/showdocx/show-docx/releases
+[1.0.0]: https://github.com/showdocx/show-docx/releases/tag/v1.0.0

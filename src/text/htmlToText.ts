@@ -18,6 +18,9 @@
  *   inlines is megabytes of churn no reader can compare;
  * - runs of whitespace collapse, because Word moves them around freely.
  *
+ * The diff editor alone also asks for `forDiff`, which labels images with
+ * their type and size and stacks table rows too wide to read on one line.
+ *
  * What the document says is written as text, never as syntax: a paragraph
  * that begins with "#" is not a heading, "2*3*4" has no italics, and
  * "List<String>" is not an HTML tag. Escapes are added only where a character
@@ -26,6 +29,9 @@
  */
 
 import { fingerprintText } from './fingerprint';
+import { decodeEntities } from './xmlEntities';
+
+export { decodeEntities } from './xmlEntities';
 
 type Attributes = Record<string, string>;
 
@@ -68,15 +74,6 @@ const HEADING_LEVELS: Record<string, number> = {
   h1: 1, h2: 2, h3: 3, h4: 4, h5: 5, h6: 6,
 };
 
-const NAMED_ENTITIES: Record<string, string> = {
-  amp: '&',
-  apos: "'",
-  gt: '>',
-  lt: '<',
-  nbsp: ' ',
-  quot: '"',
-};
-
 export interface TextOptions {
   /**
    * Write every ordered item as `1.`. Markdown still renders 1, 2, 3, and a
@@ -84,6 +81,14 @@ export interface TextOptions {
    * numbers themselves are the information a reader needs.
    */
   readonly stableOrderedNumbers?: boolean;
+  /**
+   * Shape the text for the diff editor rather than for reading or export. An
+   * image carries its type and size beside a short digest, so a reviewer can
+   * tell what changed, and a table row too wide to read on one line puts each
+   * cell on a line of its own. Every other caller leaves this off, and its text
+   * is exactly what it was without the option.
+   */
+  readonly forDiff?: boolean;
 }
 
 interface RenderContext {
@@ -147,7 +152,10 @@ export function htmlToText(html: string, options: TextOptions = {}): string {
     quote: '',
     indent: '',
     tight: false,
-    options: { stableOrderedNumbers: options.stableOrderedNumbers ?? true },
+    options: {
+      stableOrderedNumbers: options.stableOrderedNumbers ?? true,
+      forDiff: options.forDiff ?? false,
+    },
     tableBudget: { cellsRemaining: MAX_TABLE_CELLS },
   });
   return writer.toString();
@@ -158,12 +166,26 @@ export function htmlToText(html: string, options: TextOptions = {}): string {
  * ----------------------------------------------------------------------- */
 
 /**
+ * The deepest element the parser keeps. Far deeper than anything mammoth
+ * writes for a real document, and shallow enough that the renderers, a few
+ * frames per level, stay well inside the stack.
+ */
+export const MAX_NESTING_DEPTH = 128;
+
+/**
  * A tolerant parser for the small, well-formed subset of HTML mammoth emits.
  * An element it does not know is kept and recursed into rather than dropped.
  */
 export function parseHtml(html: string): DocumentNode[] {
   const root: ElementNode = { type: 'element', name: '#root', attributes: {}, children: [] };
   const stack: ElementNode[] = [root];
+  /**
+   * Elements opened past {@link MAX_NESTING_DEPTH}, by name. They are left out
+   * of the tree and what they hold goes to the deepest element kept, so the
+   * text survives and the renderers, which recurse, cannot run out of stack.
+   */
+  const flattened: string[] = [];
+  const flattenedCount = new Map<string, number>();
   let index = 0;
 
   while (index < html.length) {
@@ -197,11 +219,32 @@ export function parseHtml(html: string): DocumentNode[] {
     index = tag.end;
 
     if (tag.closing) {
-      closeElement(stack, tag.name);
+      if ((flattenedCount.get(tag.name) ?? 0) > 0) {
+        // Each flattened name is popped once, so this stays linear overall.
+        let popped: string | undefined;
+        do {
+          popped = flattened.pop();
+          if (popped !== undefined) {flattenedCount.set(popped, (flattenedCount.get(popped) ?? 1) - 1);}
+        } while (popped !== undefined && popped !== tag.name);
+      } else {
+        // Closing a kept element closes everything flattened inside it.
+        flattened.length = 0;
+        flattenedCount.clear();
+        closeElement(stack, tag.name);
+      }
       continue;
     }
 
-    closeImplicitly(stack, tag.name);
+    const container = !tag.selfClosing && !VOID_ELEMENTS.has(tag.name);
+    if (flattened.length > 0 || (container && stack.length > MAX_NESTING_DEPTH)) {
+      if (container) {
+        flattened.push(tag.name);
+        flattenedCount.set(tag.name, (flattenedCount.get(tag.name) ?? 0) + 1);
+        continue;
+      }
+    } else {
+      closeImplicitly(stack, tag.name);
+    }
     const element: ElementNode = {
       type: 'element',
       name: tag.name,
@@ -209,7 +252,7 @@ export function parseHtml(html: string): DocumentNode[] {
       children: [],
     };
     stack[stack.length - 1]?.children.push(element);
-    if (!tag.selfClosing && !VOID_ELEMENTS.has(tag.name)) {
+    if (container) {
       stack.push(element);
     }
   }
@@ -330,22 +373,6 @@ function closeElement(stack: ElementNode[], name: string): void {
   }
 }
 
-export function decodeEntities(value: string): string {
-  if (!value.includes('&')) {
-    return value;
-  }
-  return value.replaceAll(/&(#[xX]?[0-9a-fA-F]+|[a-zA-Z]+);/g, (match, entity: string) => {
-    if (entity.startsWith('#')) {
-      const isHex = entity[1] === 'x' || entity[1] === 'X';
-      const code = Number.parseInt(isHex ? entity.slice(2) : entity.slice(1), isHex ? 16 : 10);
-      return Number.isFinite(code) && code > 0 && code <= 0x10ffff
-        ? String.fromCodePoint(code)
-        : match;
-    }
-    return NAMED_ENTITIES[entity.toLowerCase()] ?? match;
-  });
-}
-
 /* --------------------------------------------------------------------------
  * Rendering
  * ----------------------------------------------------------------------- */
@@ -363,7 +390,7 @@ function renderBlocks(
     }
     const pending = inlineRun;
     inlineRun = [];
-    writeParagraph(renderInline(pending), writer, context);
+    writeParagraph(renderInline(pending, inlineContext(context)), writer, context);
   };
 
   for (const node of nodes) {
@@ -381,7 +408,9 @@ function renderBlocks(
 function renderBlock(node: ElementNode, writer: LineWriter, context: RenderContext): void {
   const level = HEADING_LEVELS[node.name];
   if (level !== undefined) {
-    const heading = escapeClosingHashes(normalizeInline(renderInline(node.children).replaceAll('\n', ' ')));
+    const heading = escapeClosingHashes(normalizeInline(
+      renderInline(node.children, inlineContext(context)).replaceAll('\n', ' '),
+    ));
     if (heading !== '') {
       writer.blank(context);
       writer.push(`${context.quote}${context.indent}${'#'.repeat(level)} ${heading}`);
@@ -392,7 +421,7 @@ function renderBlock(node: ElementNode, writer: LineWriter, context: RenderConte
 
   switch (node.name) {
     case 'p':
-      writeParagraph(renderInline(node.children), writer, context);
+      writeParagraph(renderInline(node.children, inlineContext(context)), writer, context);
       return;
     case 'ul':
     case 'ol':
@@ -464,15 +493,16 @@ function renderListItem(
     }
   }
 
-  let text = normalizeInline(renderInline(inline).replaceAll('\n', ' '));
+  const inlineOptions = inlineContext(context);
+  let text = normalizeInline(renderInline(inline, inlineOptions).replaceAll('\n', ' '));
   if (text === '' && blocks[0]?.name === 'p') {
     // mammoth writes <li><p>text</p></li> when the item holds a styled paragraph.
-    text = normalizeInline(renderInline(blocks.shift()?.children ?? []).replaceAll('\n', ' '));
+    text = normalizeInline(renderInline(blocks.shift()?.children ?? [], inlineOptions).replaceAll('\n', ' '));
   }
   writer.push(`${context.quote}${context.indent}${marker} ${escapeLineStart(text)}`);
 
   if (blocks.length > 0) {
-    renderBlocks(blocks, writer, { ...context, indent: `${context.indent}  ` });
+    renderBlocks(blocks, writer, { ...context, indent: `${context.indent}${' '.repeat(marker.length + 1)}` });
   }
 }
 
@@ -488,13 +518,14 @@ function renderTable(node: ElementNode, writer: LineWriter, context: RenderConte
   let cellsRemaining = context.tableBudget.cellsRemaining;
   let truncated = collected.truncated;
   let columns = 1;
+  const activeRowSpans: number[] = [];
 
   for (const row of collected.rows) {
     if (cellsRemaining <= 0) {
       truncated = true;
       break;
     }
-    const planned = planRow(row, Math.min(MAX_TABLE_COLUMNS, cellsRemaining));
+    const planned = planRow(row, Math.min(MAX_TABLE_COLUMNS, cellsRemaining), activeRowSpans);
     rows.push(planned.cells);
     cellsRemaining -= planned.cells.length;
     columns = Math.max(columns, planned.cells.length);
@@ -530,7 +561,12 @@ function renderTable(node: ElementNode, writer: LineWriter, context: RenderConte
       cells.push(text);
       characters += text.length;
     }
-    writer.push(prefix + formatRow(cells, outputColumns));
+    const line = prefix + formatRow(cells, outputColumns);
+    if (context.options.forDiff && outputColumns > 1 && line.length > DIFF_ROW_WIDTH) {
+      writeStackedRow(cells, outputColumns, prefix, writer);
+    } else {
+      writer.push(line);
+    }
     if (index === 0) {writer.push(prefix + formatRow([], outputColumns, '---'));}
   }
   if (truncated && !writer.truncated) {
@@ -566,24 +602,65 @@ function collectRows(node: ElementNode): { rows: ElementNode[]; truncated: boole
   return { rows, truncated: false };
 }
 
-function planRow(row: ElementNode, maxCells: number): { cells: Array<ElementNode | undefined>; truncated: boolean } {
+function planRow(
+  row: ElementNode,
+  maxCells: number,
+  activeRowSpans: number[],
+): { cells: Array<ElementNode | undefined>; truncated: boolean } {
   const cells: Array<ElementNode | undefined> = [];
   let truncated = false;
+
+  const consumeOccupiedColumns = (): void => {
+    while (cells.length < activeRowSpans.length && (activeRowSpans[cells.length] ?? 0) > 0) {
+      if (cells.length >= maxCells) {
+        truncated = true;
+        break;
+      }
+      activeRowSpans[cells.length] = (activeRowSpans[cells.length] ?? 0) - 1;
+      cells.push(undefined);
+    }
+  };
+
   for (const child of row.children) {
     if (child.type !== 'element' || (child.name !== 'td' && child.name !== 'th')) {continue;}
+    consumeOccupiedColumns();
     if (cells.length >= maxCells) {
       truncated = true;
       break;
     }
-    const parsedSpan = Number.parseInt(child.attributes.colspan ?? '1', 10);
-    const requestedSpan = parsedSpan > 0 ? parsedSpan : 1;
-    const span = Math.min(requestedSpan, MAX_TABLE_COLUMNS, maxCells - cells.length);
-    truncated ||= span < requestedSpan;
+    const parsedColSpan = Number.parseInt(child.attributes.colspan ?? '1', 10);
+    const requestedColSpan = parsedColSpan > 0 ? parsedColSpan : 1;
+    const colSpan = Math.min(requestedColSpan, MAX_TABLE_COLUMNS, maxCells - cells.length);
+    truncated ||= colSpan < requestedColSpan;
+
+    const parsedRowSpan = Number.parseInt(child.attributes.rowspan ?? '1', 10);
+    const rowSpan = parsedRowSpan > 0 ? Math.min(parsedRowSpan, MAX_TABLE_ROWS) : 1;
+
+    const startColumn = cells.length;
     cells.push(child);
     // A merged cell still occupies its columns, so the row stays aligned with
     // the rows above and below it.
-    for (let extra = 1; extra < span; extra += 1) {cells.push(undefined);}
+    for (let extra = 1; extra < colSpan; extra += 1) {cells.push(undefined);}
+    for (let offset = 0; offset < colSpan; offset += 1) {
+      const column = startColumn + offset;
+      const remaining = Math.max(0, (activeRowSpans[column] ?? 0) - 1);
+      activeRowSpans[column] = Math.max(remaining, rowSpan - 1);
+    }
   }
+
+  let lastActiveColumn = -1;
+  for (let column = cells.length; column < activeRowSpans.length; column += 1) {
+    if ((activeRowSpans[column] ?? 0) > 0) {
+      lastActiveColumn = column;
+      activeRowSpans[column] = (activeRowSpans[column] ?? 0) - 1;
+    }
+  }
+  if (lastActiveColumn >= cells.length) {
+    const targetLength = Math.min(lastActiveColumn + 1, maxCells);
+    if (targetLength <= lastActiveColumn) {truncated = true;}
+    while (cells.length < targetLength) {cells.push(undefined);}
+  }
+
   return { cells, truncated };
 }
 function renderCell(cell: ElementNode, context: RenderContext): string {
@@ -591,6 +668,32 @@ function renderCell(cell: ElementNode, context: RenderContext): string {
   renderBlocks(cell.children, writer, { ...context, quote: '', indent: '', tight: true });
   const flattened = normalizeInline(writer.toString().replaceAll('\n', ' '));
   return flattened.replaceAll('|', String.raw`\|`);
+}
+
+/**
+ * The widest table row the diff text keeps on one line. Past it, a reader has
+ * to scroll sideways through one long line to find which cell changed.
+ */
+const DIFF_ROW_WIDTH = 120;
+
+/**
+ * Writes one table row as one line per cell: the first at the row's own
+ * indentation, the rest indented under it, and the closing bar on the last.
+ * Only the row that is too wide changes shape, so an edit to one cell still
+ * moves no other row, and the edited cell is a line of its own.
+ */
+function writeStackedRow(
+  cells: readonly string[],
+  columns: number,
+  prefix: string,
+  writer: LineWriter,
+): void {
+  for (let index = 0; index < columns; index += 1) {
+    if (writer.truncated) {break;}
+    const lead = index === 0 ? `${prefix}| ` : `${prefix}  | `;
+    const close = index === columns - 1 ? ' |' : '';
+    writer.push(`${lead}${cells[index] ?? ''}${close}`);
+  }
 }
 
 function formatRow(cells: readonly string[], columns: number, fill = ''): string {
@@ -604,9 +707,16 @@ function formatRow(cells: readonly string[], columns: number, fill = ''): string
 interface InlineContext {
   /** Inside a link's own text, where any bracket would end it early. */
   readonly linkText: boolean;
+  /** Writing the diff editor's text: see `TextOptions.forDiff`. */
+  readonly forDiff: boolean;
 }
 
-const PLAIN_TEXT: InlineContext = { linkText: false };
+const PLAIN_TEXT: InlineContext = { linkText: false, forDiff: false };
+const DIFF_TEXT: InlineContext = { linkText: false, forDiff: true };
+
+function inlineContext(context: RenderContext): InlineContext {
+  return context.options.forDiff ? DIFF_TEXT : PLAIN_TEXT;
+}
 
 function renderInline(nodes: readonly DocumentNode[], context: InlineContext = PLAIN_TEXT): string {
   let output = '';
@@ -637,10 +747,10 @@ function renderInline(nodes: readonly DocumentNode[], context: InlineContext = P
         break;
       case 'a':
         // A link inside a link's text cannot be written; its text still can.
-        output += context.linkText ? renderInline(node.children, context) : renderAnchor(node);
+        output += context.linkText ? renderInline(node.children, context) : renderAnchor(node, context);
         break;
       case 'img':
-        output += renderImage(node);
+        output += context.forDiff ? renderDiffImage(node) : renderImage(node);
         break;
       default:
         output += renderInline(node.children, context);
@@ -649,26 +759,109 @@ function renderInline(nodes: readonly DocumentNode[], context: InlineContext = P
   return output;
 }
 
-function renderAnchor(node: ElementNode): string {
+function renderAnchor(node: ElementNode, context: InlineContext): string {
   const href = node.attributes.href ?? '';
   // Footnote and bookmark links point back into the document, at an identifier
   // mammoth generated. Showing it would be noise.
-  if (href === '' || href.startsWith('#')) {
-    return renderInline(node.children);
+  // A target that would run script or a command when the Markdown is opened
+  // somewhere that follows links is not written: its text still is.
+  if (href === '' || href.startsWith('#') || hasUnsafeScheme(href, false)) {
+    return renderInline(node.children, context);
   }
-  return `[${renderInline(node.children, { linkText: true })}](${linkDestination(href)})`;
+  const label = renderInline(node.children, { ...context, linkText: true }).replaceAll('\n', ' ');
+  return `[${label}](${linkDestination(href)})`;
 }
 
 /**
- * A link target as Markdown accepts it. A space or a parenthesis would end the
- * link early, so such a target is written in angle brackets, the form
- * CommonMark keeps for exactly that.
+ * Schemes a document's link or image may not carry into the Markdown: script,
+ * local files, and the editor's own commands. `data:` is let through only for
+ * an image, and only for a raster type that cannot hold script.
+ */
+const UNSAFE_SCHEMES = new Set([
+  'javascript', 'vbscript', 'data', 'file', 'command', 'vscode', 'vscode-insiders',
+]);
+const SAFE_DATA_IMAGE = /^data:image\/(?:png|jpeg|gif|webp|bmp)[;,]/i;
+
+function hasUnsafeScheme(target: string, image: boolean): boolean {
+  // The target is judged as a reader would see it once every character
+  // reference in it is decoded: Markdown decodes them in a link destination,
+  // so a literal `&#106;avascript:` would otherwise pass as a relative path.
+  // Browsers ignore control characters and whitespace in a scheme, so
+  // `java&#10;script:` is still script: they are dropped before comparing.
+  // eslint-disable-next-line no-control-regex
+  const compact = decodeTargetReferences(target).replaceAll(/[\u0000- \u007f]+/g, '');
+  const scheme = /^([a-z][a-z\d+.-]*):/i.exec(compact)?.[1]?.toLowerCase();
+  if (scheme === undefined || !UNSAFE_SCHEMES.has(scheme)) {
+    return false;
+  }
+  return !(image && scheme === 'data' && SAFE_DATA_IMAGE.test(compact));
+}
+
+/**
+ * Named references that spell a character a scheme, or the separators a
+ * reader drops from one, can be made of. Letters and digits have no names;
+ * they can only be written as numeric references.
+ */
+const SCHEME_NAMED_REFERENCES: Readonly<Record<string, string>> = {
+  amp: '&',
+  colon: ':',
+  newline: '\n',
+  period: '.',
+  plus: '+',
+  tab: '\t',
+};
+
+/** How many times a target is decoded, so `&amp;#106;` is judged as `j` too. */
+const TARGET_DECODE_PASSES = 4;
+
+/**
+ * Decodes the character references in a link or image target, more readily
+ * than any reader does: numeric ones with or without their semicolon, and
+ * names in any case. Decoding too much can only make a target look less safe.
+ */
+function decodeTargetReferences(target: string): string {
+  let decoded = target;
+  for (let pass = 0; pass < TARGET_DECODE_PASSES && decoded.includes('&'); pass += 1) {
+    const next = decoded.replaceAll(
+      /&(?:#([xX])([\da-fA-F]+)|#(\d+)|([A-Za-z][A-Za-z\d]*));?/g,
+      (match, hex: string | undefined, hexDigits: string | undefined, decimal: string | undefined, name: string | undefined) => {
+        if (name !== undefined) {
+          const key = name.toLowerCase();
+          return Object.hasOwn(SCHEME_NAMED_REFERENCES, key) ? SCHEME_NAMED_REFERENCES[key] ?? match : match;
+        }
+        const code = hex === undefined ? Number.parseInt(decimal ?? '', 10) : Number.parseInt(hexDigits ?? '', 16);
+        // A reference past the last code point names no character; a reader
+        // writes the replacement character instead, which is no scheme either.
+        return Number.isSafeInteger(code) && code <= 0x10ffff ? String.fromCodePoint(code) : '�';
+      },
+    );
+    if (next === decoded) {
+      break;
+    }
+    decoded = next;
+  }
+  return decoded;
+}
+
+/**
+ * A link target as Markdown accepts it. A line break or another control
+ * character would end the link, and the line, early, so those are percent-
+ * encoded. A space or a parenthesis would end the link early too, so such a
+ * target is written in angle brackets, the form CommonMark keeps for exactly
+ * that, with any backslash escaped so it cannot escape the closing bracket.
+ * Markdown decodes character references in a target, so an `&` that could
+ * begin one is written as `&amp;`: the target a reader follows is then the
+ * one {@link hasUnsafeScheme} judged, never a second decoding of it.
  */
 function linkDestination(href: string): string {
-  if (!/[\s<>()]/.test(href)) {
-    return href;
+  // eslint-disable-next-line no-control-regex
+  const encoded = href.replaceAll(/[\u0000-\u001f\u007f]/g, (character) =>
+    `%${character.charCodeAt(0).toString(16).toUpperCase().padStart(2, '0')}`)
+    .replaceAll(/&(?=#|[A-Za-z][A-Za-z\d]*;)/g, '&amp;');
+  if (!/[\s<>()\\]/.test(encoded)) {
+    return encoded;
   }
-  return `<${href.replaceAll('<', '%3C').replaceAll('>', '%3E')}>`;
+  return `<${encoded.replaceAll('\\', '\\\\').replaceAll('<', '%3C').replaceAll('>', '%3E')}>`;
 }
 
 /** Code is literal: no escapes inside, and a fence longer than any run of backticks in it. */
@@ -708,16 +901,24 @@ function textOf(node: DocumentNode): string {
  * - a backslash only before punctuation, the one place it escapes anything.
  */
 function escapeInline(text: string, context: InlineContext): string {
-  let output = '';
-  for (let index = 0; index < text.length; index += 1) {
-    const character = text.charAt(index);
-    if (needsEscape(text, index, context)) {
-      output += BACKSLASH;
-    }
-    output += character;
+  // Most text holds none of these, and is written as it is.
+  if (!MAY_NEED_ESCAPE.test(text)) {
+    return text;
   }
-  return output;
+  const parts: string[] = [];
+  let written = 0;
+  for (let index = 0; index < text.length; index += 1) {
+    if (needsEscape(text, index, context)) {
+      parts.push(text.slice(written, index), BACKSLASH);
+      written = index;
+    }
+  }
+  parts.push(text.slice(written));
+  return parts.join('');
 }
+
+/** Every character {@link needsEscape} can escape. */
+const MAY_NEED_ESCAPE = /[*`~_[\]<&\\]/;
 
 const BACKSLASH = String.fromCharCode(0x5c);
 const ASCII_PUNCTUATION = /[!-/:-@[-`{-~]/;
@@ -778,31 +979,97 @@ function escapeLineStart(line: string): string {
   return line;
 }
 
-/** A heading ending in " #" would lose it: CommonMark reads that as a closing sequence. */
+/** A heading ending in " #" or made solely of "#" would lose it: CommonMark reads that as a closing sequence. */
 function escapeClosingHashes(heading: string): string {
-  return heading.replace(/(\s)(#+)$/, (_match, space: string, hashes: string) => `${space}${BACKSLASH}${hashes}`);
+  return heading.replace(/(^|\s)(#+)$/, (_match, prefix: string, hashes: string) => `${prefix}${BACKSLASH}${hashes}`);
 }
 
 /** The longest source kept verbatim, above which it is reduced to a digest. */
 const READABLE_SOURCE_LENGTH = 64;
 
+function imageLabel(node: ElementNode): string {
+  // One line: a line break in the alt text would end the image, and the line.
+  const alt = node.attributes.alt?.replaceAll(/\s+/g, ' ').trim() ?? '';
+  return alt === '' ? 'image' : alt.replaceAll(/[[\]\\]/g, (bracket) => `${BACKSLASH}${bracket}`);
+}
+
 function renderImage(node: ElementNode): string {
-  const alt = node.attributes.alt?.trim() ?? '';
   const source = node.attributes.src ?? '';
-  const label = alt === '' ? 'image' : alt.replaceAll(/[[\]\\]/g, (bracket) => `${BACKSLASH}${bracket}`);
+  const label = imageLabel(node);
   if (source === '') {
     return `![${label}]`;
   }
   // A source short enough to read is a path or a digest already. Only the
-  // base64 of an image inlined into the HTML needs reducing.
+  // base64 of an image inlined into the HTML needs reducing, and its digest is
+  // safe to write whatever the source said.
   const isDocumentImageDigest = /^docx-image:[0-9a-f]{64}$/i.test(source);
-  const token = source.length <= READABLE_SOURCE_LENGTH || isDocumentImageDigest
-    ? source
-    : `image:${fingerprintText(source)}`;
-  return `![${label}](${token})`;
+  if (source.length > READABLE_SOURCE_LENGTH && !isDocumentImageDigest) {
+    return `![${label}](image:${fingerprintText(source)})`;
+  }
+  // A source written as it is must not be one that runs script when followed.
+  return hasUnsafeScheme(source, true) ? `![${label}]` : `![${label}](${linkDestination(source)})`;
+}
+
+/** Attributes the DOCX converter adds to an image for the diff text only. */
+export const DIFF_IMAGE_TYPE_ATTRIBUTE = 'data-showdocx-type';
+export const DIFF_IMAGE_SIZE_ATTRIBUTE = 'data-showdocx-size';
+
+/**
+ * Enough of the digest to tell two images apart while reading a diff. The
+ * full 64 characters say nothing more to a person than these do.
+ */
+const DIFF_DIGEST_LENGTH = 12;
+
+/**
+ * An image in the diff text: a short digest with its type and size as the
+ * Markdown title, as in `![Logo](docx-image:1a2b3c4d5e6f "image/png, 12.4 KB")`.
+ * A replaced picture then reads as a different kind or size of picture rather
+ * than as one opaque hash swapped for another. Anything but a document image
+ * digest is written as it would be outside the diff.
+ */
+function renderDiffImage(node: ElementNode): string {
+  const digest = /^docx-image:([0-9a-f]{64})$/i.exec(node.attributes.src ?? '')?.[1];
+  if (digest === undefined) {
+    return renderImage(node);
+  }
+  const contentType = node.attributes[DIFF_IMAGE_TYPE_ATTRIBUTE] ?? '';
+  const sizeText = node.attributes[DIFF_IMAGE_SIZE_ATTRIBUTE] ?? '';
+  const details = [
+    // A content type is the package's own text: only a plain MIME type is
+    // written, never one that could close the title early.
+    /^[\w.+-]+\/[\w.+-]+$/.test(contentType) ? contentType.toLowerCase() : '',
+    /^\d{1,15}$/.test(sizeText) ? formatByteSize(Number(sizeText)) : '',
+  ].filter((detail) => detail !== '');
+  const title = details.length > 0 ? ` "${details.join(', ')}"` : '';
+  const shortDigest = digest.slice(0, DIFF_DIGEST_LENGTH).toLowerCase();
+  return `![${imageLabel(node)}](docx-image:${shortDigest}${title})`;
+}
+
+function formatByteSize(bytes: number): string {
+  if (bytes < 1024) {
+    return `${bytes} B`;
+  }
+  const units = ['KB', 'MB', 'GB'];
+  let value = bytes / 1024;
+  let unit = 0;
+  while (value >= 1024 && unit < units.length - 1) {
+    value /= 1024;
+    unit += 1;
+  }
+  return `${value.toFixed(1)} ${units[unit]}`;
 }
 
 function emphasize(text: string, marker: string): string {
+  if (!text.includes('\n')) {
+    return emphasizeSegment(text, marker);
+  }
+  return text
+    .split('\n')
+    .map((segment) => emphasizeSegment(segment, marker))
+    .join('\n');
+}
+
+function emphasizeSegment(text: string, marker: string): string {
   const match = /^(\s*)([\s\S]*?)(\s*)$/.exec(text);
   const inner = match?.[2] ?? '';
   if (inner === '') {

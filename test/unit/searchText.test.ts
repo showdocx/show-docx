@@ -93,6 +93,56 @@ describe('Reading a document as searchable lines', () => {
     assert.equal(xmlToLines(''), '');
     assert.equal(xmlToLines('<w:body></w:body>'), '');
   });
+
+  it('does not split pretty-printed paragraphs or split words across indented runs', () => {
+    const prettyXml = [
+      '<w:body>',
+      '  <w:p>',
+      '    <w:r>',
+      '      <w:t>inter</w:t>',
+      '    </w:r>',
+      '    <w:r>',
+      '      <w:t>national </w:t>',
+      '    </w:r>',
+      '    <w:r>',
+      '      <w:t>standard</w:t>',
+      '    </w:r>',
+      '  </w:p>',
+      '  <w:p>',
+      '    <w:r>',
+      '      <w:t>Second line</w:t>',
+      '    </w:r>',
+      '  </w:p>',
+      '</w:body>',
+    ].join('\n');
+    assert.equal(xmlToLines(prettyXml), 'international standard\nSecond line');
+  });
+
+  it('drops delInstrText, base64 fldData, w:del, and w:moveFrom while keeping w:moveTo, a:t, m:t, and CDATA', () => {
+    const xml = '<w:body>'
+      + '<w:p>'
+      + '<w:r><w:t>Keep </w:t></w:r>'
+      + '<w:r><w:delInstrText>DELETED_FIELD</w:delInstrText></w:r>'
+      + '<w:r><w:fldData>U0VDUkVUX0JBU0U2NA==</w:fldData></w:r>'
+      + '<w:del><w:r><w:t>DELETED_RUN</w:t></w:r></w:del>'
+      + '<w:moveFrom><w:r><w:t>MOVED_AWAY</w:t></w:r></w:moveFrom>'
+      + '<w:moveTo><w:r><w:t><![CDATA[moved & kept]]></w:t></w:r></w:moveTo>'
+      + '</w:p>'
+      + '<w:p><a:r><a:t>Shape label</a:t></a:r><w:tab></w:tab><m:r><m:t>E=mc2</m:t></m:r><w:br></w:br><w:r><w:t>Next</w:t></w:r></w:p>'
+      + '</w:body>';
+    assert.equal(xmlToLines(xml), 'Keep moved & kept\nShape label E=mc2\nNext');
+  });
+
+  it('selects Fallback when AlternateContent Choice requires an unknown namespace', () => {
+    const xml = '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" '
+      + 'xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" '
+      + 'xmlns:future="http://example.com/future">'
+      + '<w:body><w:p><mc:AlternateContent>'
+      + '<mc:Choice Requires="future"><w:r><w:t>Future only</w:t></w:r></mc:Choice>'
+      + '<mc:Fallback><w:r><w:t>Fallback visible</w:t></w:r></mc:Fallback>'
+      + '</mc:AlternateContent></w:p></w:body></w:document>';
+    assert.equal(xmlToLines(xml), 'Fallback visible');
+  });
 });
 
 describe('Reading a real document', () => {

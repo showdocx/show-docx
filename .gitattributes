@@ -1,0 +1,21 @@
+# Let git decide what is text and normalise it to LF in the repository.
+# Line-ending conversion on checkout is left to each developer's core.autocrlf
+# (see .editorconfig for the style new files are written in). No `eol=lf`
+# rule is set on purpose: it would flag existing working-tree files as modified.
+* text=auto
+
+# Binary files: never diff or convert them.
+*.docx binary
+*.docm binary
+*.dotx binary
+*.dotm binary
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.gif binary
+*.ico binary
+*.ttf binary
+*.woff binary
+*.woff2 binary
+*.zip binary
+*.vsix binary

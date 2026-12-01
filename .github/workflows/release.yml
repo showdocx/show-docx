@@ -1,21 +1,42 @@
 name: Release
 
+# Pushing a tag v<version> (or v<version>-pre for a Marketplace pre-release)
+# runs every check, builds the VSIX, attests its provenance and drafts a GitHub
+# release from CHANGELOG.md. Publishing to the stores happens only when the
+# matching secret exists; nothing is published without it. See docs/releases.md.
+
 on:
   push:
     tags:
       - 'v*'
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
-  group: release-${{ github.ref }}
+  # Not "release-...": reusable workflow groups are compared case-insensitively
+  # and ci.yml's group starts with this workflow's name.
+  group: publish-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
+  # The full CI suite: Linux, Windows and macOS, VS Code 1.85.0 and latest,
+  # Restricted Mode, the webview tests and the VSIX build.
+  checks:
+    name: Checks
+    uses: ./.github/workflows/ci.yml
+    permissions:
+      contents: read
+
   release:
+    name: Package and release
+    needs: checks
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -24,31 +45,76 @@ jobs:
 
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: 22
+          node-version-file: .nvmrc
           cache: npm
 
-      - name: Validate tag and package version
+      - name: Validate tag, package version and CHANGELOG
         shell: bash
         run: |
           VERSION="$(node -p "require('./package.json').version")"
-          test "${GITHUB_REF_NAME}" = "v${VERSION}"
+          node scripts/release.mjs check --tag "${GITHUB_REF_NAME}"
           echo "VERSION=${VERSION}" >> "${GITHUB_ENV}"
+          if [[ "${GITHUB_REF_NAME}" == *-pre ]]; then
+            echo "PRERELEASE=true" >> "${GITHUB_ENV}"
+            echo "PRERELEASE_FLAG=--pre-release" >> "${GITHUB_ENV}"
+          else
+            echo "PRERELEASE=false" >> "${GITHUB_ENV}"
+            echo "PRERELEASE_FLAG=" >> "${GITHUB_ENV}"
+          fi
 
       - run: npm ci
       - run: npm audit --audit-level=high --omit=dev
-      - run: npx playwright install --with-deps chromium
-      # npm run package triggers vscode:prepublish, which runs verify.
-      - run: xvfb-run -a npm run package
 
-      - name: Generate checksum
+      # The tests already passed in the checks job, so this only builds,
+      # packages and checks the package. A pre-release must be packaged as one for vsce to publish it.
+      - name: Build the VSIX
         shell: bash
-        run: sha256sum "show-docx-${VERSION}.vsix" > "show-docx-${VERSION}.vsix.sha256"
+        run: npx vsce package --no-dependencies ${PRERELEASE_FLAG} && npm run verify:package-files
+
+      - name: Generate checksum and release notes
+        shell: bash
+        run: |
+          sha256sum "show-docx-${VERSION}.vsix" > "show-docx-${VERSION}.vsix.sha256"
+          node scripts/release.mjs notes --out release-notes.md
+
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: show-docx-${{ env.VERSION }}.vsix
 
       - name: Create draft GitHub release
         uses: softprops/action-gh-release@efb35369e0ad2afab669f228072c1b0d510eae64 # v3.0.3
         with:
           draft: true
-          generate_release_notes: true
+          prerelease: ${{ env.PRERELEASE == 'true' }}
+          body_path: release-notes.md
           files: |
             show-docx-${{ env.VERSION }}.vsix
             show-docx-${{ env.VERSION }}.vsix.sha256
+
+      # Store publishing is optional. A step runs only when its token is
+      # configured as a repository secret, and is skipped silently otherwise,
+      # so a fork or a repository without the secrets still gets the draft above.
+      - name: Check which store tokens are configured
+        id: stores
+        shell: bash
+        env:
+          VSCE_PAT: ${{ secrets.VSCE_PAT }}
+          OVSX_PAT: ${{ secrets.OVSX_PAT }}
+        run: |
+          echo "marketplace=$([ -n "${VSCE_PAT}" ] && echo true || echo false)" >> "${GITHUB_OUTPUT}"
+          echo "openvsx=$([ -n "${OVSX_PAT}" ] && echo true || echo false)" >> "${GITHUB_OUTPUT}"
+
+      - name: Publish to the Visual Studio Marketplace
+        if: steps.stores.outputs.marketplace == 'true'
+        shell: bash
+        env:
+          VSCE_PAT: ${{ secrets.VSCE_PAT }}
+        run: npx vsce publish --packagePath "show-docx-${VERSION}.vsix" ${PRERELEASE_FLAG}
+
+      - name: Publish to Open VSX
+        if: steps.stores.outputs.openvsx == 'true'
+        shell: bash
+        env:
+          OVSX_PAT: ${{ secrets.OVSX_PAT }}
+        run: npx --yes ovsx@1.4.0 publish "show-docx-${VERSION}.vsix" ${PRERELEASE_FLAG}

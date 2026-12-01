@@ -123,18 +123,24 @@ describe('Searching inside every document', () => {
 
   it('reads a document once and remembers it', async function () {
     this.timeout(60_000);
-    const fresh = new DocumentTextIndex();
+    let reads = 0;
+    const fresh = new DocumentTextIndex({
+      stat: (uri) => vscode.workspace.fs.stat(uri),
+      readFile: (uri) => {
+        reads += 1;
+        return vscode.workspace.fs.readFile(uri);
+      },
+    });
     const one = files.slice(0, 1);
 
     await searchDocuments(one, 'ShowDocx', fresh);
     assert.equal(fresh.size, 1);
+    assert.equal(reads, 1);
 
-    const before = Date.now();
     await searchDocuments(one, 'Overview', fresh);
-    const elapsed = Date.now() - before;
 
     assert.equal(fresh.size, 1, 'the same file should not be stored twice');
-    assert.ok(elapsed < 200, `a cached search should be quick, took ${elapsed}ms`);
+    assert.equal(reads, 1, 'a cached search should reuse the indexed text without reading again');
   });
 
   it('applies a reduced size limit before returning cached text', async () => {
@@ -186,6 +192,54 @@ describe('Searching inside every document', () => {
       assert.equal(reads, 2);
     });
   }
+
+  it('shares one read of a document between searches that overlap', async () => {
+    const data = await searchDocument('Shared read');
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    let reads = 0;
+    const fresh = new DocumentTextIndex({
+      stat: async () => ({ ctime: 1, mtime: 1, size: data.byteLength, type: vscode.FileType.File }),
+      readFile: async () => {
+        reads += 1;
+        await gate;
+        return data;
+      },
+    });
+    const uri = vscode.Uri.parse('memory:/shared.docx');
+
+    // Each pause in typing starts a search; the second must not open the file again.
+    const first = fresh.textOf(uri);
+    const second = fresh.textOf(uri);
+    release();
+
+    assert.deepEqual(await Promise.all([first, second]), ['Shared read', 'Shared read']);
+    assert.equal(reads, 1);
+    assert.equal(fresh.size, 1);
+  });
+
+  it('stops a cancelled search once the read under way finishes, and keeps what it read', async () => {
+    const data = await searchDocument('Cancelled while reading');
+    const source = new vscode.CancellationTokenSource();
+    let reads = 0;
+    const fresh = new DocumentTextIndex({
+      stat: async () => ({ ctime: 1, mtime: 1, size: data.byteLength, type: vscode.FileType.File }),
+      readFile: async () => {
+        reads += 1;
+        // The reader types on while the first document is still being read.
+        source.cancel();
+        return data;
+      },
+    });
+    const uris = ['memory:/first.docx', 'memory:/second.docx'].map((value) => vscode.Uri.parse(value));
+
+    const outcome = await searchDocuments(uris, 'Cancelled', fresh, source.token);
+
+    assert.deepEqual(outcome.hits, []);
+    assert.equal(reads, 1, 'the second document is not read for a search nobody waits for');
+    assert.equal(fresh.size, 1, 'the next search finds the first document cached');
+    source.dispose();
+  });
 
   it('does not cache a provider whose modification time is unknown', async () => {
     const data = await searchDocument('No reliable timestamp');

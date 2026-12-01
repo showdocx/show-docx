@@ -1,10 +1,11 @@
-import JSZip from 'jszip';
 import { findFolded } from '../../shared/searchFold';
-import { decodeEntities } from './htmlToText';
-import { loadAndValidateZip } from '../docxLoader';
+import { decodeEntities } from './xmlEntities';
+import { DocxPackage, isXmlPartName, loadDocxPackage } from '../docxLoader';
 import type { ZipValidationOptions } from '../docxLoader';
-import { readHiddenStyleInfo, removeHiddenRuns, removeXmlElements, xmlTextContent } from './xmlScanner';
-import type { HiddenStyleInfo } from './xmlScanner';
+import { readHiddenStyleInfo, removeHiddenRuns } from './hiddenText';
+import type { HiddenStyleInfo } from './hiddenText';
+import { getVisibleTextPartPaths } from './ooxmlParts';
+import { resolveAlternateContent, xmlTextContent } from './xmlScanner';
 
 /**
  * Plain text pulled straight out of a document's XML, for finding words in it.
@@ -17,15 +18,6 @@ import type { HiddenStyleInfo } from './xmlScanner';
  * a match was found on.
  */
 
-/**
- * The parts that hold text a reader sees. Headers and footers are numbered and
- * there may be several of each, so they are matched rather than listed — and
- * they are included because a header is where a document number, a title or a
- * classification usually lives, which is exactly what someone searches for.
- */
-const TEXT_PART = /^word\/(document|footnotes|endnotes|header\d+|footer\d+)\.xml$/;
-const HEADER_OR_FOOTER = /^word\/(header|footer)\d+\.xml$/;
-
 export interface SearchTextOptions {
   /**
    * Whether headers and footers are read. They are for searching; a word count
@@ -35,74 +27,57 @@ export interface SearchTextOptions {
   readonly headersAndFooters?: boolean;
 }
 
+/**
+ * Given bytes, the package is opened with only its markup inflated: a search
+ * over a workspace must not decompress every picture in every document.
+ */
 export async function extractSearchText(
-  data: Uint8Array | JSZip,
+  data: Uint8Array | DocxPackage,
   options: SearchTextOptions = {},
   zipOptions?: ZipValidationOptions,
 ): Promise<string> {
-  const zip = data instanceof JSZip ? data : await loadAndValidateZip(data, zipOptions);
+  const docx = data instanceof DocxPackage
+    ? data
+    : await loadDocxPackage(data, { ...zipOptions, entryFilter: isXmlPartName });
   const headersAndFooters = options.headersAndFooters ?? true;
-  const stylesXml = await zip.file('word/styles.xml')?.async('text') ?? '';
+  const parts = await docx.parts();
+  const stylesXml = parts.styles ? (await docx.readText(parts.styles) ?? '') : '';
   const hiddenStyles = readHiddenStyleInfo(stylesXml);
   // The body first, then the rest by name, so the same document always reads
   // the same way and a match keeps the same line number between searches.
-  const names = Object.keys(zip.files)
-    .filter((name) => TEXT_PART.test(name))
-    .filter((name) => headersAndFooters || !HEADER_OR_FOOTER.test(name))
-    .sort(comparePartNames);
+  const names = getVisibleTextPartPaths(parts, {
+    includeHeadersAndFooters: headersAndFooters,
+    includeComments: false,
+  });
 
-  const parts: string[] = [];
+  const partsText: string[] = [];
   for (const name of names) {
-    const file = zip.file(name);
-    if (file) {
-      parts.push(xmlToLines(await file.async('text'), hiddenStyles));
+    const xml = await docx.readText(name);
+    if (xml !== undefined) {
+      partsText.push(xmlToLines(xml, hiddenStyles));
     }
   }
-  return parts.filter((part) => part !== '').join('\n');
-}
-
-function comparePartNames(left: string, right: string): number {
-  const body = 'word/document.xml';
-  if (left === body || right === body) {
-    return left === body ? (right === body ? 0 : -1) : 1;
-  }
-  return left.localeCompare(right);
+  return partsText.filter((part) => part !== '').join('\n');
 }
 
 /**
  * Turns WordprocessingML into one line per paragraph.
  *
- * Three kinds of content are dropped rather than searched:
- *
- * - `w:instrText` holds field codes — the machinery behind a hyperlink or a
- *   table of contents — which the reader never sees.
- * - `w:delText` holds text a tracked change deleted, which the viewer shows as
- *   removed. Matching it would send someone to a line that is not there.
- * - `mc:Fallback` is the second copy of a text box or shape: Word writes it
- *   once as DrawingML in `mc:Choice` and again as VML for older readers.
- *   Reading both counted every word in a text box twice.
+ * Alternate content is resolved using Word's Choice/Fallback rule first, hidden
+ * runs are stripped, and only visible text nodes (`w:t`, `a:t`, `m:t`) are
+ * collected while skipping non-visible subtrees such as field codes, field
+ * data, deleted runs, and move-source blocks.
  */
 export function xmlToLines(xml: string, hiddenStyles?: HiddenStyleInfo): string {
-  const withoutHidden = removeHiddenRuns(xml, hiddenStyles);
-  const withoutFallback = removeElements(withoutHidden, 'mc:Fallback');
-  const withoutFields = removeXmlElements(withoutFallback, new Set(['w:instrText']));
-  const withoutDeleted = removeXmlElements(withoutFields, new Set(['w:delText']));
-  const text = xmlTextContent(withoutDeleted);
+  const resolved = resolveAlternateContent(xml);
+  const withoutHidden = removeHiddenRuns(resolved, hiddenStyles);
+  const text = xmlTextContent(withoutHidden);
 
   return decodeEntities(text)
     .split('\n')
     .map((line) => line.replaceAll(/[^\S\n]+/g, ' ').trim())
     .filter((line) => line !== '')
     .join('\n');
-}
-
-/**
- * Removes every element with this name, contents and all. Nesting is counted,
- * because a text box can hold a shape with a fallback of its own, and stopping
- * at the first closing tag would leave half the outer one behind.
- */
-function removeElements(xml: string, name: string): string {
-  return removeXmlElements(xml, new Set([name]));
 }
 export interface TextMatch {
   /** Zero-based index of the line the match is on. */

@@ -9,7 +9,9 @@ import {
   parseReadDocxInput,
   resolveDocxCandidates,
   truncateForModel,
+  truncateStrictWithStatus,
 } from '../../src/lm/readDocxInput';
+import { DOCUMENT_EXTENSIONS } from '../../shared/documentExtensions';
 
 const WORKSPACE = path.resolve('/workspace');
 const OTHER = path.resolve('/elsewhere');
@@ -18,7 +20,11 @@ describe('Read tool: reading the arguments', () => {
   it('accepts a path and applies the default length', () => {
     assert.deepEqual(
       parseReadDocxInput({ filePath: 'docs/spec.docx' }),
-      { filePath: 'docs/spec.docx', maxCharacters: DEFAULT_MAX_CHARACTERS },
+      {
+        filePath: 'docs/spec.docx',
+        maxCharacters: DEFAULT_MAX_CHARACTERS,
+        includeAnnotations: true,
+      },
     );
   });
 
@@ -26,10 +32,12 @@ describe('Read tool: reading the arguments', () => {
     assert.equal(parseReadDocxInput({ filePath: '  spec.docx  ' }).filePath, 'spec.docx');
   });
 
-  it('rejects a missing or unusable path', () => {
+  it('rejects a missing or unusable path and lists every supported Word extension', () => {
     for (const input of [undefined, {}, { filePath: '' }, { filePath: '   ' }, { filePath: 42 }]) {
       assert.throws(() => parseReadDocxInput(input), (error: unknown) => (
-        error instanceof ToolInputError && /filePath/.test(error.message)
+        error instanceof ToolInputError
+        && /filePath/.test(error.message)
+        && DOCUMENT_EXTENSIONS.every((extension) => error.message.includes(extension))
       ));
     }
   });
@@ -71,6 +79,13 @@ describe('Read tool: reading the arguments', () => {
         DEFAULT_MAX_CHARACTERS,
       );
     }
+  });
+
+  it('includes annotations by default and allows opting out with false', () => {
+    assert.equal(parseReadDocxInput({ filePath: 'a.docx' }).includeAnnotations, true);
+    assert.equal(parseReadDocxInput({ filePath: 'a.docx', includeAnnotations: true }).includeAnnotations, true);
+    assert.equal(parseReadDocxInput({ filePath: 'a.docx', includeAnnotations: 'no' }).includeAnnotations, true);
+    assert.equal(parseReadDocxInput({ filePath: 'a.docx', includeAnnotations: false }).includeAnnotations, false);
   });
 });
 
@@ -176,15 +191,80 @@ describe('Read tool: bounding the output', () => {
 
     const result = truncateForModel(text, 100);
 
-    assert.ok(result.startsWith(`${'a'.repeat(60)}\n`));
+    assert.ok(result.startsWith('a'), 'the retained content must start at the document beginning');
     assert.ok(!result.includes('c'.repeat(60)), 'the cut content must not be included');
-    assert.match(result, /showing the first 60 of 183 characters/);
-    assert.match(result, /maxCharacters/);
+    assert.match(result, /showing the first \d+ of 183 characters/);
+    assert.ok(result.length <= 100, 'the truncation notice is part of the requested budget');
   });
 
   it('cuts mid-line rather than returning almost nothing', () => {
     // One very long first line: honouring the boundary would drop everything.
     const result = truncateForModel(`${'a'.repeat(500)}\nb\n`, 100);
-    assert.ok(result.startsWith('a'.repeat(100)));
+    assert.ok(result.startsWith('a'));
+    assert.ok(result.length <= 100);
+  });
+
+  it('truncates document containing comments header in body without false positives', () => {
+    const body = `First paragraph.\n## Comments and Tracked Changes\n${'Another sentence.\n'.repeat(50)}`;
+    const result = truncateForModel(body, 100);
+
+    assert.ok(result.startsWith('First paragraph.\n'));
+    assert.match(result, /showing the first \d+ of \d+ characters/);
+    assert.ok(result.length <= 100);
+  });
+
+  it('truncates strictly without a notice when maxCharacters is below 60', () => {
+    const text = 'a'.repeat(200);
+    const result = truncateForModel(text, 40);
+
+    assert.equal(result, 'a'.repeat(40));
+    assert.ok(!result.includes('showing the first'));
+    assert.ok(!result.includes('maxCharacters'));
+  });
+
+  it('includes the maxCharacters tool hint at >= 140 by default and omits it below 140', () => {
+    const text = 'a'.repeat(500);
+
+    const compact = truncateForModel(text, 139);
+    assert.ok(compact.length <= 139);
+    assert.match(compact, /showing the first \d+ of 500 characters/);
+    assert.ok(!compact.includes('maxCharacters'));
+
+    const full = truncateForModel(text, 140);
+    assert.ok(full.length <= 140);
+    assert.match(full, /showing the first \d+ of 500 characters/);
+    assert.ok(full.includes('maxCharacters'));
+  });
+
+  it('omits the maxCharacters tool hint when noticeStyle is chat even at >= 140', () => {
+    const text = 'a'.repeat(500);
+    const result = truncateForModel(text, 200, { noticeStyle: 'chat' });
+
+    assert.ok(result.length <= 200);
+    assert.match(result, /showing the first \d+ of 500 characters/);
+    assert.ok(!result.includes('maxCharacters'));
+    assert.ok(!result.includes('Call this tool again'));
+  });
+
+  it('separates the truncation notice from untrusted text when externalNotice is enabled', () => {
+    const text = `${'line of text\n'.repeat(40)}`;
+
+    const toolCut = truncateStrictWithStatus(text, 200, { noticeStyle: 'tool', externalNotice: true });
+    assert.equal(toolCut.truncated, true);
+    assert.ok(!toolCut.text.includes('[ShowDocx:'), 'notice must not appear inside untrusted text');
+    assert.match(toolCut.notice, /\[ShowDocx: showing the first \d+ of \d+ characters\./);
+    assert.ok(toolCut.notice.includes('maxCharacters'));
+    assert.ok(toolCut.text.length + toolCut.notice.length <= 200);
+
+    const chatCut = truncateStrictWithStatus(text, 200, { noticeStyle: 'chat', externalNotice: true });
+    assert.equal(chatCut.truncated, true);
+    assert.ok(!chatCut.text.includes('[ShowDocx:'));
+    assert.match(chatCut.notice, /\[ShowDocx: showing the first \d+ of \d+ characters\.\]/);
+    assert.ok(!chatCut.notice.includes('maxCharacters'));
+
+    const tinyCut = truncateStrictWithStatus(text, 40, { noticeStyle: 'tool', externalNotice: true });
+    assert.equal(tinyCut.truncated, true);
+    assert.equal(tinyCut.text.length, 40);
+    assert.equal(tinyCut.notice, '');
   });
 });

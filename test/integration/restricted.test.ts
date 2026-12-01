@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import * as path from 'node:path';
 import * as vscode from 'vscode';
 import { after, before, describe, it } from 'mocha';
+import { encodeDiffUri } from '../../src/diff/diffProvider';
 import { mirrorContents, refreshExistingMirror } from '../../src/mirror/markdownMirror';
 
 /**
@@ -28,10 +29,17 @@ describe('@restricted Restricted Mode', () => {
   });
 
   after(async () => {
+    for (const key of ['markdownMirrorDirectory', 'markdownMirror', 'exportLocation', 'maxFileSizeMb', 'retainHiddenTabs']) {
+      await vscode.workspace.getConfiguration('showDocx').update(
+        key,
+        undefined,
+        vscode.ConfigurationTarget.Workspace,
+      );
+    }
     await vscode.workspace.getConfiguration('showDocx').update(
-      'markdownMirrorDirectory',
+      'maxFileSizeMb',
       undefined,
-      vscode.ConfigurationTarget.Workspace,
+      vscode.ConfigurationTarget.Global,
     );
     if (!hadWorkspaceSettings) {
       // Writing a workspace setting created the file; leave the repository as it was.
@@ -55,6 +63,37 @@ describe('@restricted Restricted Mode', () => {
 
     // A repository's .vscode/settings.json must not decide where ShowDocx writes.
     assert.equal(value, '');
+  });
+
+  it('ignores the workspace\'s own settings for whether and how it writes', async function () {
+    this.timeout(20_000);
+    const configuration = vscode.workspace.getConfiguration('showDocx');
+    await configuration.update('markdownMirror', 'onChange', vscode.ConfigurationTarget.Workspace);
+    await configuration.update('exportLocation', 'alongside', vscode.ConfigurationTarget.Workspace);
+
+    const current = vscode.workspace.getConfiguration('showDocx');
+
+    // Neither can switch on writing next to the repository's documents.
+    assert.equal(current.get<string>('markdownMirror'), 'off');
+    assert.equal(current.get<string>('exportLocation'), 'ask');
+  });
+
+  it('ignores the workspace\'s own settings for how much it reads and keeps in memory', async function () {
+    this.timeout(20_000);
+    const configuration = vscode.workspace.getConfiguration('showDocx');
+    // A repository asking for five times the default size limit, and with it
+    // five times the decompression ceilings, and for every tab to stay rendered.
+    await configuration.update('maxFileSizeMb', 500, vscode.ConfigurationTarget.Workspace);
+    await configuration.update('retainHiddenTabs', true, vscode.ConfigurationTarget.Workspace);
+
+    const written = JSON.parse(await readFile(workspaceSettings, 'utf8')) as Record<string, unknown>;
+    const current = vscode.workspace.getConfiguration('showDocx');
+
+    // The repository does hold the values; ShowDocx just does not see them.
+    assert.equal(written['showDocx.maxFileSizeMb'], 500);
+    assert.equal(written['showDocx.retainHiddenTabs'], true);
+    assert.equal(current.get<number>('maxFileSizeMb'), 100);
+    assert.equal(current.get<boolean>('retainHiddenTabs'), false);
   });
 
   it('does not refresh a mirror on its own', async function () {
@@ -91,5 +130,37 @@ describe('@restricted Restricted Mode', () => {
       .filter((tab) => tab.input instanceof vscode.TabInputTextDiff
         && tab.input.original.scheme === 'showdocx-diff');
     assert.deepEqual(diffs, []);
+  });
+
+  it('does not run git for a comparison restored from an earlier session', async function () {
+    this.timeout(20_000);
+    const extension = vscode.extensions.getExtension('showdocx.show-docx');
+    assert.ok(extension);
+    const document = vscode.Uri.file(path.join(extension.extensionPath, 'test', 'workspace', 'simple.docx'));
+    assert.ok(vscode.workspace.getWorkspaceFolder(document), 'the document must be inside the open folder');
+
+    // A diff tab restored on startup asks for its side directly, past the command.
+    await assert.rejects(
+      async () => vscode.workspace.openTextDocument(encodeDiffUri(document, 'HEAD')),
+      /restricted workspace/i,
+    );
+  });
+
+  it('still compares the file on disk, under the configured size limit', async function () {
+    this.timeout(30_000);
+    const extension = vscode.extensions.getExtension('showdocx.show-docx');
+    assert.ok(extension);
+    const document = vscode.Uri.file(path.join(extension.extensionPath, 'test', 'workspace', 'simple.docx'));
+
+    // Reading a file on disk runs nothing, so a restricted workspace keeps it.
+    const text = (await vscode.workspace.openTextDocument(encodeDiffUri(document, undefined))).getText();
+    assert.ok(text.trim().length > 0);
+
+    await vscode.workspace.getConfiguration('showDocx').update('maxFileSizeMb', 1, vscode.ConfigurationTarget.Global);
+    const large = vscode.Uri.file(path.join(extension.extensionPath, 'test', 'fixtures', 'large-file.docx'));
+    await assert.rejects(
+      async () => vscode.workspace.openTextDocument(encodeDiffUri(large, undefined)),
+      /exceeds maximum/i,
+    );
   });
 });

@@ -28,13 +28,16 @@ export class ToolInputError extends Error {
 export interface ReadDocxRequest {
   readonly filePath: string;
   readonly maxCharacters: number;
+  readonly includeAnnotations?: boolean;
 }
 
 export function parseReadDocxInput(input: unknown): ReadDocxRequest {
   const raw = (input ?? {}) as Record<string, unknown>;
   const filePath = raw.filePath;
   if (typeof filePath !== 'string' || filePath.trim() === '') {
-    throw new ToolInputError('Provide "filePath": the path of the .docx file to read.');
+    throw new ToolInputError(
+      `Provide "filePath": the path of the Word document (${DOCUMENT_EXTENSIONS.join(', ')}) to read.`,
+    );
   }
   const trimmed = filePath.trim();
   if (!isDocumentPath(trimmed)) {
@@ -47,8 +50,9 @@ export function parseReadDocxInput(input: unknown): ReadDocxRequest {
   const maxCharacters = typeof requested === 'number' && Number.isFinite(requested)
     ? Math.min(Math.max(Math.floor(requested), 1), MAX_CHARACTERS_LIMIT)
     : DEFAULT_MAX_CHARACTERS;
+  const includeAnnotations = raw.includeAnnotations !== false;
 
-  return { filePath: trimmed, maxCharacters };
+  return { filePath: trimmed, maxCharacters, includeAnnotations };
 }
 
 /**
@@ -121,14 +125,118 @@ export function isInsideAnyFolder(
   });
 }
 
-/** Cuts the text at a line boundary and says what was left out. */
-export function truncateForModel(text: string, maxCharacters: number): string {
+export type TruncationNoticeStyle = 'tool' | 'chat';
+
+export interface TruncateOptions {
+  /** Whether a truncation notice may advise calling the tool again with a larger `maxCharacters`. Defaults to `'tool'`. */
+  readonly noticeStyle?: TruncationNoticeStyle;
+  /** When true, return the truncation notice separately so callers can place it outside untrusted delimiters. */
+  readonly externalNotice?: boolean;
+}
+
+export interface TruncatedText {
+  readonly text: string;
+  readonly truncated: boolean;
+  readonly notice: string;
+}
+
+/** Builds a ShowDocx truncation notice string, or an empty string when the budget is too small. */
+export function buildTruncationNotice(
+  keptLength: number,
+  originalLength: number,
+  maxCharacters: number,
+  noticeStyle: TruncationNoticeStyle = 'tool',
+): string {
+  if (maxCharacters < 60) {
+    return '';
+  }
+  if (noticeStyle === 'tool' && maxCharacters >= 140) {
+    return `[ShowDocx: showing the first ${keptLength} of ${originalLength} characters. `
+      + 'Call this tool again with a larger "maxCharacters" to read more.]';
+  }
+  return `[ShowDocx: showing the first ${keptLength} of ${originalLength} characters.]`;
+}
+
+/** Cuts text strictly within maxCharacters, preferring a line boundary without appending a notice. */
+export function cutAtLineBoundary(text: string, maxCharacters: number): string {
   if (text.length <= maxCharacters) {
     return text;
   }
+  if (maxCharacters <= 0) {
+    return '';
+  }
   const head = text.slice(0, maxCharacters);
   const lastBreak = head.lastIndexOf('\n');
-  const kept = lastBreak > maxCharacters / 2 ? head.slice(0, lastBreak) : head;
-  return `${kept}\n\n[ShowDocx: showing the first ${kept.length} of ${text.length} characters. `
-    + 'Call this tool again with a larger "maxCharacters" to read more.]\n';
+  return lastBreak > maxCharacters / 2 ? head.slice(0, lastBreak) : head;
+}
+
+/** Cuts content strictly within maxCharacters, preferring a line boundary and adding a notice when possible. */
+export function truncateForModel(
+  text: string,
+  maxCharacters: number,
+  options?: TruncateOptions,
+): string {
+  return truncateStrict(text, maxCharacters, options);
+}
+
+/** Cuts content strictly within maxCharacters budget, returning status and optional external notice. */
+export function truncateStrictWithStatus(
+  text: string,
+  maxCharacters: number,
+  options?: TruncateOptions,
+): TruncatedText {
+  if (text.length <= maxCharacters) {
+    return { text, truncated: false, notice: '' };
+  }
+  if (maxCharacters < 60) {
+    return { text: text.slice(0, maxCharacters), truncated: true, notice: '' };
+  }
+
+  const style = options?.noticeStyle ?? 'tool';
+  const external = options?.externalNotice === true;
+  const formatInline = (keptLength: number): string => (
+    `\n\n${buildTruncationNotice(keptLength, text.length, maxCharacters, style)}\n`
+  );
+
+  const sampleNotice = external
+    ? buildTruncationNotice(maxCharacters, text.length, maxCharacters, style)
+    : formatInline(maxCharacters);
+  const available = Math.max(0, maxCharacters - sampleNotice.length);
+  let kept = cutAtLineBoundary(text, available);
+
+  if (external) {
+    let notice = buildTruncationNotice(kept.length, text.length, maxCharacters, style);
+    if (kept.length + notice.length > maxCharacters) {
+      const diff = kept.length + notice.length - maxCharacters;
+      kept = kept.slice(0, Math.max(0, kept.length - diff));
+      notice = buildTruncationNotice(kept.length, text.length, maxCharacters, style);
+    }
+    return { text: kept, truncated: true, notice };
+  }
+
+  let notice = formatInline(kept.length);
+  let totalLength = kept.length + notice.length;
+
+  if (totalLength > maxCharacters) {
+    const diff = totalLength - maxCharacters;
+    kept = kept.slice(0, Math.max(0, kept.length - diff));
+    notice = formatInline(kept.length);
+    totalLength = kept.length + notice.length;
+  }
+
+  const combined = `${kept}${notice}`;
+  return {
+    text: combined.length <= maxCharacters ? combined : combined.slice(0, maxCharacters),
+    truncated: true,
+    notice: '',
+  };
+}
+
+/** Cuts content strictly within maxCharacters budget, appending a formatted notice when possible. */
+export function truncateStrict(
+  text: string,
+  maxCharacters: number,
+  options?: TruncateOptions,
+): string {
+  return truncateStrictWithStatus(text, maxCharacters, options).text;
 }

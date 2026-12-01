@@ -4,12 +4,39 @@ updates:
     directory: /
     schedule:
       interval: monthly
+    groups:
+      # The parser and the plugin are released together and must stay on one
+      # version, so they move in one pull request.
+      typescript-eslint:
+        patterns:
+          - "@typescript-eslint/*"
+          - "typescript-eslint"
+      playwright:
+        patterns:
+          - "@playwright/*"
+          - "playwright*"
+      # Everything else that never reaches the VSIX: one pull request a month.
+      dev-dependencies:
+        dependency-type: development
+        update-types:
+          - minor
+          - patch
+      runtime-dependencies:
+        dependency-type: production
+        update-types:
+          - minor
+          - patch
     ignore:
       # docx-preview has extensive custom patches (patches/docx-preview+0.3.7.patch); pinned to 0.3.7.
       - dependency-name: "docx-preview"
       # Mocha 12 drops Node 18, which breaks VS Code ^1.85.0 engine promise and integration tests.
       # Allow 11.x patch/minor updates, but ignore semver-major until minimum VS Code engine is bumped.
       - dependency-name: "mocha"
+        update-types: ["version-update:semver-major"]
+      # The extension host runs on the Node that ships with the oldest supported
+      # VS Code (1.85 -> Node 18), so the type definitions stay on 18.x. Raise
+      # this together with engines.vscode.
+      - dependency-name: "@types/node"
         update-types: ["version-update:semver-major"]
       # @types/vscode must not exceed engines.vscode (^1.85.0); vsce fails packaging otherwise.
       - dependency-name: "@types/vscode"
@@ -19,3 +46,7 @@ updates:
     directory: /
     schedule:
       interval: monthly
+    groups:
+      github-actions:
+        patterns:
+          - "*"

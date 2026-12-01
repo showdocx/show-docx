@@ -1,4 +1,5 @@
 import { formatBytes } from '../shared/format';
+import { forNotification } from './utils/forNotification';
 
 export class DocxFileTooLargeError extends Error {
   public constructor(
@@ -23,4 +24,21 @@ export function isLikelyDocx(data: Uint8Array): boolean {
     && data[1] === 0x4b
     && (data[2] === 0x03 || data[2] === 0x05 || data[2] === 0x07)
     && (data[3] === 0x04 || data[3] === 0x06 || data[3] === 0x08);
+}
+
+/**
+ * A package whose XML would expand past what the extension host can parse
+ * safely. XML is held as text and scanned several times, so it gets a much
+ * smaller budget than images and other binary parts, which are only copied.
+ */
+export class DocxXmlTooLargeError extends InvalidDocxError {
+  public constructor(
+    public readonly partName: string | undefined,
+    public readonly maxSize: number,
+  ) {
+    super(partName === undefined
+      ? `This document's XML parts together expand beyond ${formatBytes(maxSize)}, which is more than ShowDocx reads safely.`
+      : `This document's XML part "${forNotification(partName, 80)}" expands beyond ${formatBytes(maxSize)}, which is more than ShowDocx reads safely.`);
+    this.name = 'DocxXmlTooLargeError';
+  }
 }

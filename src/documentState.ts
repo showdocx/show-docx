@@ -10,17 +10,12 @@
  * exercise the real bounding and validation rather than copies of them.
  */
 
-export type StoredRenderMode = 'visual' | 'text';
-export type StoredPageTheme = 'paper' | 'sepia' | 'dark';
-export type StoredFitMode = 'none' | 'width' | 'page';
+import type { FitMode, PageTheme, RenderMode, ViewerState } from '../shared/documentTypes';
 
-export interface StoredViewerState {
-  readonly mode: StoredRenderMode;
-  readonly zoom: number;
-  readonly scrollTop: number;
-  readonly pageTheme: StoredPageTheme;
-  readonly fitMode: StoredFitMode;
-}
+export type StoredRenderMode = RenderMode;
+export type StoredPageTheme = PageTheme;
+export type StoredFitMode = FitMode;
+export type StoredViewerState = ViewerState;
 
 export interface StateMemento {
   get<T>(key: string): T | undefined;

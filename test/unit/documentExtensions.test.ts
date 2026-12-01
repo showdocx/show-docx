@@ -53,8 +53,9 @@ describe('The manifest and the file type list', () => {
   ) as {
     contributes: {
       customEditors: Array<{ selector: Array<{ filenamePattern: string }> }>;
-      menus: Record<string, Array<{ command: string; when?: string }>>;
-      commands: Array<{ command: string; enablement?: string }>;
+      menus: Record<string, Array<{ command?: string; submenu?: string; when?: string; group?: string }>>;
+      submenus?: Array<{ id: string; label: string }>;
+      commands: Array<{ command: string; enablement?: string; icon?: string }>;
       keybindings?: Array<{ command: string }>;
     };
   };
@@ -69,7 +70,7 @@ describe('The manifest and the file type list', () => {
 
   it('offers the explorer menu for every type', () => {
     for (const item of manifest.contributes.menus['explorer/context'] ?? []) {
-      assert.equal(item.when, RESOURCE_EXTNAME_CLAUSE, item.command);
+      assert.ok(item.when?.includes(RESOURCE_EXTNAME_CLAUSE), item.command ?? item.submenu ?? '?');
     }
   });
 
@@ -78,20 +79,65 @@ describe('The manifest and the file type list', () => {
     // Runtime Status page, which is the first thing a curious user opens. It
     // shipped once, in 1.2.0, because nothing here was checking.
     const declared = new Set(manifest.contributes.commands.map((command) => command.command));
+    const declaredSubmenus = new Set((manifest.contributes.submenus ?? []).map((submenu) => submenu.id));
     const referenced = [
       ...Object.entries(manifest.contributes.menus ?? {})
-        .flatMap(([menu, items]) => items.map((item) => [menu, item.command] as const)),
+        .flatMap(([menu, items]) => items.map((item) => [menu, item.command ?? `submenu ${item.submenu ?? '?'}`] as const)),
       ...(manifest.contributes.keybindings ?? [])
         .map((binding) => ['keybindings', binding.command] as const),
     ];
 
-    const undeclared = referenced.filter(([, command]) => !declared.has(command));
+    const undeclared = referenced.filter(([, command]) => (
+      command.startsWith('submenu ')
+        ? !declaredSubmenus.has(command.slice('submenu '.length))
+        : !declared.has(command)
+    ));
     assert.deepEqual(undeclared, [], `undeclared: ${undeclared.map(([m, c]) => `${m} → ${c}`).join(', ')}`);
+
+    // A submenu nothing populates shows as an empty entry.
+    for (const id of declaredSubmenus) {
+      assert.ok((manifest.contributes.menus[id] ?? []).length > 0, `empty submenu ${id}`);
+    }
   });
 
-  it('enables the comparison command for every type', () => {
-    const compare = manifest.contributes.commands
-      .find((command) => command.command === 'showDocx.compareWithHead');
-    assert.ok(compare?.enablement?.includes(RESOURCE_EXTNAME_CLAUSE));
+  it('offers the comparisons from the Source Control view', () => {
+    // The SCM view sets no resource context keys, so the menu cannot filter by
+    // file type there: it is scoped to git, and the commands check the file.
+    const entry = (manifest.contributes.menus['scm/resourceState/context'] ?? [])
+      .find((item) => item.submenu !== undefined);
+    assert.ok(entry?.submenu, 'expected a ShowDocx submenu in the Source Control view');
+    assert.match(entry.when ?? '', /scmProvider == git/);
+    const commands = (manifest.contributes.menus[entry.submenu] ?? []).map((item) => item.command);
+    assert.deepEqual(commands, ['showDocx.openWith', 'showDocx.compareWithHead', 'showDocx.compareWithRevision']);
+
+    // Enablement is evaluated in the menu's own context, where resourceExtname
+    // is whatever editor happens to be focused, so it must admit the SCM view.
+    for (const id of ['showDocx.compareWithHead', 'showDocx.compareWithRevision']) {
+      const command = manifest.contributes.commands.find((item) => item.command === id);
+      assert.match(command?.enablement ?? '', /\|\| scmProvider == git$/, id);
+    }
+  });
+
+  it('offers a way back to the preview from a ShowDocx diff', () => {
+    const entry = (manifest.contributes.menus['editor/title'] ?? [])
+      .find((item) => item.when === 'resourceScheme == showdocx-diff');
+    assert.equal(entry?.command, 'showDocx.openWith');
+    assert.equal(entry?.group, 'navigation');
+    // Without an icon a navigation entry falls into the overflow menu.
+    const command = manifest.contributes.commands.find((item) => item.command === 'showDocx.openWith');
+    assert.ok(command?.icon, 'expected an icon on showDocx.openWith');
+  });
+
+  it('enables the comparison commands for every type', () => {
+    for (const id of [
+      'showDocx.compareWithHead',
+      'showDocx.compareWithRevision',
+      'showDocx.compareSelected',
+      'showDocx.selectForCompare',
+      'showDocx.compareWithSelected',
+    ]) {
+      const command = manifest.contributes.commands.find((entry) => entry.command === id);
+      assert.ok(command?.enablement?.includes(RESOURCE_EXTNAME_CLAUSE), id);
+    }
   });
 });

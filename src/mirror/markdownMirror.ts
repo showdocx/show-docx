@@ -3,10 +3,11 @@ import * as vscode from 'vscode';
 import { convertDocxToText } from '../text/docxText';
 import { SEARCH_FILENAME_PATTERN, isDocumentPath, stripDocumentExtension } from '../../shared/documentExtensions';
 import { getLog } from '../log';
-import { isPhysicalPathContained } from './mirrorSafety';
+import { isUriContained } from '../utils/uriContainment';
 import { MirrorWriteQueue } from './mirrorQueue';
 import type { MirrorWriteTicket } from './mirrorQueue';
 import { getWorkspaceExcludePattern } from '../utils/workspaceExclude';
+import { forNotification } from '../utils/forNotification';
 import type { ZipValidationOptions } from '../docxLoader';
 
 /**
@@ -43,8 +44,13 @@ export interface MirrorHost {
   zipValidationOptions?(): ZipValidationOptions;
 }
 
-export function readMirrorSettings(): MirrorSettings {
-  const configuration = vscode.workspace.getConfiguration('showDocx');
+/**
+ * The mirror settings that apply to `resource`. Both are resource-scoped, so a
+ * multi-root workspace can mirror one folder and not another, or put each
+ * folder's mirrors in a directory of its own.
+ */
+export function readMirrorSettings(resource?: vscode.Uri): MirrorSettings {
+  const configuration = vscode.workspace.getConfiguration('showDocx', resource);
   const mode = configuration.get<string>('markdownMirror', 'off');
   return {
     mode: mode === 'onChange' ? 'onChange' : 'off',
@@ -87,36 +93,8 @@ export function mirrorUriFor(source: vscode.Uri, directory: string): vscode.Uri 
 }
 
 /** Physical containment for local files; other providers must expose no links along the path. */
-export async function isRealpathWithinWorkspace(target: vscode.Uri, base: vscode.Uri): Promise<boolean> {
-  if (target.scheme !== base.scheme || target.authority !== base.authority) {return false;}
-  if (target.scheme === 'file') {
-    // URI paths preserve drive-letter casing; native paths compare it correctly on Windows.
-    return isPhysicalPathContained(target.fsPath, base.fsPath);
-  }
-  const relative = path.posix.relative(base.path, target.path);
-  if (relative === '..' || relative.startsWith('../') || path.posix.isAbsolute(relative)) {return false;}
-
-  // Never interpret a remote/virtual URI's fsPath on the extension host. The
-  // provider API has no readlink, so links (including dangling ones) are refused.
-  try {
-    const basePath = base.path.replace(/\/+$/, '') || '/';
-    let current = target;
-    while (true) {
-      try {
-        const stat = await vscode.workspace.fs.stat(current);
-        if ((stat.type & vscode.FileType.SymbolicLink) !== 0) {return false;}
-        if (current.path === basePath && (stat.type & vscode.FileType.Directory) === 0) {return false;}
-      } catch (error) {
-        if (!isFileNotFound(error) || current.path === basePath) {return false;}
-      }
-      if (current.path === basePath) {return true;}
-      const parent = path.posix.dirname(current.path);
-      if (parent === current.path) {return false;}
-      current = current.with({ path: parent });
-    }
-  } catch {
-    return false;
-  }
+export function isRealpathWithinWorkspace(target: vscode.Uri, base: vscode.Uri): Promise<boolean> {
+  return isUriContained(target, base);
 }
 
 function mirrorBase(source: vscode.Uri): vscode.Uri {
@@ -149,7 +127,7 @@ function releaseWrite(source: vscode.Uri, ticket: MirrorWriteTicket): void {
 export function scheduleMirrorRefresh(source: vscode.Uri, host: MirrorHost): void {
   if (!isDocumentPath(source.path)) {return;}
   cancelMirrorRefresh(source);
-  const settings = readMirrorSettings();
+  const settings = readMirrorSettings(source);
   if (settings.mode !== 'onChange' || !vscode.workspace.isTrusted) {return;}
   const target = mirrorUriFor(source, settings.directory);
   if (!target) {return;}
@@ -233,7 +211,7 @@ export function ownsMirror(contents: string, source: vscode.Uri): boolean {
 export async function refreshExistingMirror(
   source: vscode.Uri,
   host: MirrorHost,
-  settings: MirrorSettings = readMirrorSettings(),
+  settings: MirrorSettings = readMirrorSettings(source),
 ): Promise<boolean> {
   if (settings.mode !== 'onChange') {
     return false;
@@ -286,12 +264,13 @@ export interface MirrorPlan {
  */
 export async function planMirrors(
   documents: readonly vscode.Uri[],
-  directory: string,
+  directory: string | ((source: vscode.Uri) => string),
   readExisting: (target: vscode.Uri) => Promise<string | undefined> = readText,
 ): Promise<MirrorPlan | undefined> {
+  const directoryFor = typeof directory === 'string' ? () => directory : directory;
   const byTarget = new Map<string, Array<{ source: vscode.Uri; target: vscode.Uri }>>();
   for (const source of documents) {
-    const target = mirrorUriFor(source, directory);
+    const target = mirrorUriFor(source, directoryFor(source));
     if (!target) {
       return undefined;
     }
@@ -337,7 +316,6 @@ export async function planMirrors(
  * many and where. This is the only path that creates a file.
  */
 export async function writeWorkspaceMirrors(host: MirrorHost): Promise<void> {
-  const settings = readMirrorSettings();
   const documents = await vscode.workspace.findFiles(
     '**/' + SEARCH_FILENAME_PATTERN,
     getWorkspaceExcludePattern(),
@@ -354,10 +332,13 @@ export async function writeWorkspaceMirrors(host: MirrorHost): Promise<void> {
     return;
   }
 
-  const plan = await planMirrors(documents, settings.directory);
+  // Resource-scoped: each workspace folder may name a directory of its own.
+  const directoryFor = (source: vscode.Uri): string => readMirrorSettings(source).directory;
+  const refused = documents.find((source) => mirrorUriFor(source, directoryFor(source)) === undefined);
+  const plan = refused ? undefined : await planMirrors(documents, directoryFor);
   if (!plan) {
     void vscode.window.showErrorMessage(
-      `ShowDocx: showDocx.markdownMirrorDirectory ("${settings.directory}") must be a relative path inside the workspace folder.`,
+      `ShowDocx: showDocx.markdownMirrorDirectory ("${forNotification(refused ? directoryFor(refused) : '')}") must be a relative path inside the workspace folder.`,
     );
     return;
   }
@@ -375,9 +356,13 @@ export async function writeWorkspaceMirrors(host: MirrorHost): Promise<void> {
     return;
   }
 
-  const where = settings.directory === ''
-    ? 'beside each document'
-    : `in ${settings.directory}`;
+  const directories = new Set(plan.writes.map(({ source }) => directoryFor(source)));
+  const [onlyDirectory] = directories;
+  const where = directories.size > 1
+    ? 'in the mirror directory configured for each workspace folder'
+    : onlyDirectory === undefined || onlyDirectory === ''
+      ? 'beside each document'
+      : `in ${onlyDirectory}`;
   const skippedNote = skipped === 0
     ? ''
     : ` ${skipped} document${skipped === 1 ? ' is' : 's are'} skipped because of mirror collisions, ownership or safety checks; see the ShowDocx log.`;

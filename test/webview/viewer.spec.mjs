@@ -1,4 +1,6 @@
 import { expect, test } from '@playwright/test';
+import { Document, Packer, Paragraph, Table, TableCell, TableRow } from 'docx';
+import JSZip from 'jszip';
 import {
   groupDocument,
   linksDocument,
@@ -182,6 +184,50 @@ test('falls back to the text view when the page layout cannot be rendered', asyn
   await expect(page.locator('#error-state')).toBeHidden();
 });
 
+test('keeps the preview and tells the host when an export fails', async ({ page }) => {
+  await page.goto('/scripts/webview-harness.html');
+  await expect(page.locator('#visual-container section')).toBeVisible();
+
+  await page.evaluate(() => {
+    // The HTML export builds the text view first; make that the step that fails.
+    Object.defineProperty(document.getElementById('text-container'), 'innerHTML', {
+      set() {
+        throw new Error('text view is unavailable');
+      },
+    });
+  });
+  await page.getByRole('button', { name: 'HTML' }).click();
+
+  await expect.poll(async () => page.evaluate(() => {
+    const message = window.__showDocxTest.messages.findLast((candidate) => candidate.type === 'error');
+    return message ? { message: message.message, hasDetail: /text view is unavailable/.test(message.detail) } : null;
+  })).toEqual({ message: 'ShowDocx could not export this document.', hasDetail: true });
+  await expect(page.locator('#error-state')).toBeHidden();
+  await expect(page.locator('#loading')).toBeHidden();
+  await expect(page.locator('#visual-container section').first()).toBeVisible();
+  expect(await page.evaluate(() => window.__showDocxTest.messages.some((message) => message.type === 'exportHtml')))
+    .toBe(false);
+});
+
+test('keeps the preview when a command from the host fails', async ({ page }) => {
+  await page.goto('/scripts/webview-harness.html');
+  await expect(page.locator('#visual-container section')).toBeVisible();
+
+  await page.evaluate(() => {
+    window.Element.prototype.scrollIntoView = () => {
+      throw new Error('cannot scroll');
+    };
+    window.dispatchEvent(new MessageEvent('message', { data: { type: 'goToPage', page: 1 } }));
+  });
+
+  await expect.poll(async () => page.evaluate(() => {
+    const message = window.__showDocxTest.messages.findLast((candidate) => candidate.type === 'error');
+    return message ? { message: message.message, hasDetail: /cannot scroll/.test(message.detail) } : null;
+  })).toEqual({ message: 'ShowDocx could not complete "goToPage".', hasDetail: true });
+  await expect(page.locator('#error-state')).toBeHidden();
+  await expect(page.locator('#visual-container section').first()).toBeVisible();
+});
+
 test('renders repeatedly from one buffer', async ({ page }) => {
   // Every render and export shares currentBuffer. If docx-preview or mammoth
   // detached it, everything after the first consumer would fail on empty bytes.
@@ -357,7 +403,7 @@ test('keeps the comments panel in Text mode, where the render has none', async (
   await expect(page.locator('#comments-list')).toContainText('a deleted phrase');
 });
 
-test('follows a comment to its place in Visual mode only', async ({ page }) => {
+test('follows comments and tracked insertions in both modes, and deletions in Visual mode', async ({ page }) => {
   await page.goto('/scripts/webview-harness.html?fixture=with-comments.docx');
   await expect(page.locator('#visual-container section')).toBeVisible();
   await page.locator('#comments-toggle').click();
@@ -372,9 +418,9 @@ test('follows a comment to its place in Visual mode only', async ({ page }) => {
   await page.locator('#mode-text').click();
   await expect(page.locator('#text-container')).toContainText('Reviewed Document');
 
-  // Text mode renders none, so the cards are listed but not clickable.
+  // Text mode anchors comments and tracked insertions to their blocks, while deletions are dropped from the page.
   await expect(page.locator('#comments-list .comment-card')).toHaveCount(3);
-  await expect(page.locator('#comments-list .comment-anchored')).toHaveCount(0);
+  await expect(page.locator('#comments-list .comment-anchored')).toHaveCount(2);
 });
 
 test('takes heading levels from the styles the document declares', async ({ page }) => {
@@ -553,6 +599,182 @@ test('hides the fit control where it would do nothing', async ({ page }) => {
   await expect(page.locator('#fit-button')).toBeVisible();
 });
 
+test('keeps Text mode at 100% when switching from Visual Fit mode and refits on return', async ({ page }) => {
+  await page.setViewportSize({ width: 1000, height: 800 });
+  await page.goto('/scripts/webview-harness.html');
+  await expect(page.locator('#visual-container section')).toBeVisible();
+
+  await page.locator('#fit-button').click();
+  await expect(page.locator('#fit-button')).toHaveAttribute('aria-label', /Fit width/);
+  await expect(page.locator('#zoom-reset')).not.toHaveText('100%');
+
+  // Switching to Text mode hides #visual-container; Fit must not measure its
+  // padding (40px) and blow Text mode up to 400%.
+  await page.locator('#mode-text').click();
+  await expect(page.locator('#text-container')).toContainText('ShowDocx Sample');
+  await expect(page.locator('#zoom-reset')).toHaveText('100%');
+  expect(await page.locator('#zoom-surface').evaluate((el) => getComputedStyle(el).getPropertyValue('--showdocx-zoom').trim())).toBe('1');
+
+  // Resizing while in Text mode triggers ResizeObserver -> refit(), which must
+  // also leave Text mode at 100%.
+  await page.setViewportSize({ width: 650, height: 800 });
+  await page.waitForTimeout(100);
+  await expect(page.locator('#zoom-reset')).toHaveText('100%');
+
+  // Returning to Visual mode re-applies the stored Fit mode to the new width.
+  await page.locator('#mode-visual').click();
+  await expect(page.locator('#visual-container section')).toBeVisible();
+  await expect(page.locator('#fit-button')).toHaveAttribute('aria-label', /Fit width/);
+  await expect(page.locator('#zoom-reset')).not.toHaveText('100%');
+  await expect(page.locator('#zoom-reset')).not.toHaveText('400%');
+  expect(await page.evaluate(() => {
+    const viewport = document.getElementById('viewport');
+    return viewport.scrollWidth <= viewport.clientWidth;
+  })).toBe(true);
+});
+
+test('switches to Visual mode when Fit commands are triggered in Text mode', async ({ page }) => {
+  await page.setViewportSize({ width: 1000, height: 800 });
+  await page.goto('/scripts/webview-harness.html?mode=text');
+  await expect(page.locator('#text-container')).toContainText('ShowDocx Sample');
+
+  await page.evaluate(() => window.dispatchEvent(new MessageEvent('message', { data: { type: 'fitWidth' } })));
+  await expect(page.locator('#visual-container section')).toBeVisible();
+  await expect(page.locator('#mode-visual')).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.locator('#fit-button')).toBeVisible();
+  await expect(page.locator('#fit-button')).toHaveAttribute('aria-label', /Fit width/);
+
+  await page.locator('#mode-text').click();
+  await expect(page.locator('#text-container')).toBeVisible();
+  await page.evaluate(() => window.dispatchEvent(new MessageEvent('message', { data: { type: 'fitPage' } })));
+  await expect(page.locator('#visual-container section')).toBeVisible();
+  await expect(page.locator('#fit-button')).toHaveAttribute('aria-label', /Fit page/);
+});
+
+test('normalizes a restored Fit mode to 100% when opening in Text mode', async ({ page }) => {
+  const saved = encodeURIComponent(JSON.stringify({
+    mode: 'text',
+    zoom: 400,
+    scrollTop: 0,
+    pageTheme: 'paper',
+    fitMode: 'page',
+  }));
+  await page.goto(`/scripts/webview-harness.html?saved=${saved}`);
+  await expect(page.locator('#text-container')).toContainText('ShowDocx Sample');
+  await expect(page.locator('#zoom-reset')).toHaveText('100%');
+});
+
+test('combines PDF and Print into a single toolbar control', async ({ page }) => {
+  await page.goto('/scripts/webview-harness.html');
+  await expect(page.locator('#visual-container section')).toBeVisible();
+
+  await expect(page.locator('#print-button')).toHaveCount(0);
+  await expect(page.locator('#export-pdf-button')).toBeVisible();
+  await expect(page.locator('#export-pdf-button')).toContainText('Print / PDF');
+  const printLikeButtons = await page.locator('.showdocx-toolbar button').evaluateAll((buttons) => (
+    buttons
+      .filter((button) => /print|pdf/i.test(`${button.textContent ?? ''} ${button.getAttribute('aria-label') ?? ''}`))
+      .map((button) => button.id)
+  ));
+  expect(printLikeButtons).toEqual(['export-pdf-button']);
+});
+
+for (const width of [800, 680, 480, 360]) {
+  test(`keeps toolbar controls and search bar inside viewport at ${width}px width`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 800 });
+    await page.goto('/scripts/webview-harness.html');
+    await expect(page.locator('#visual-container section')).toBeVisible();
+
+    const toolbarMetrics = await page.evaluate(() => {
+      const toolbar = document.querySelector('.showdocx-toolbar');
+      const rect = toolbar.getBoundingClientRect();
+      return {
+        scrollWidth: toolbar.scrollWidth,
+        clientWidth: toolbar.clientWidth,
+        bottom: rect.bottom,
+      };
+    });
+    expect(toolbarMetrics.scrollWidth).toBeLessThanOrEqual(toolbarMetrics.clientWidth);
+
+    if (width <= 680) {
+      for (const selector of ['#export-button', '#export-md-button', '#export-pdf-button']) {
+        const labelDisplay = await page.locator(`${selector} span:not(.codicon)`)
+          .evaluate((el) => getComputedStyle(el).display);
+        expect(labelDisplay).toBe('none');
+      }
+    }
+
+    const controls = [
+      '#mode-visual',
+      '#mode-text',
+      '#outline-toggle',
+      '#comments-toggle',
+      '#properties-toggle',
+      '#search-toggle',
+      '#export-button',
+      '#export-md-button',
+      '#export-pdf-button',
+      '#copy-md-button',
+      '#copy-text-button',
+      '#page-theme-button',
+      '#page-indicator',
+      '#fit-button',
+      '#zoom-out',
+      '#zoom-reset',
+      '#zoom-in',
+    ];
+    for (const selector of controls) {
+      const box = await page.locator(selector).boundingBox();
+      expect(box, `${selector} should be visible at ${width}px`).not.toBeNull();
+      expect(box.width, `${selector} width at ${width}px`).toBeGreaterThan(0);
+      expect(box.height, `${selector} height at ${width}px`).toBeGreaterThan(0);
+      expect(box.x, `${selector} left edge at ${width}px`).toBeGreaterThanOrEqual(0);
+      expect(box.x + box.width, `${selector} right edge at ${width}px`).toBeLessThanOrEqual(width);
+    }
+
+    await page.locator('#search-toggle').click();
+    await expect(page.locator('#search-bar')).toBeVisible();
+    const searchBox = await page.locator('#search-bar').boundingBox();
+    expect(searchBox.x).toBeGreaterThanOrEqual(0);
+    expect(searchBox.x + searchBox.width).toBeLessThanOrEqual(width);
+    expect(searchBox.y).toBeGreaterThanOrEqual(toolbarMetrics.bottom - 1);
+  });
+}
+
+for (const width of [260, 320]) {
+  test(`keeps the search input usable and the sidebar header clickable at ${width}px width`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 800 });
+    await page.goto('/scripts/webview-harness.html');
+    await expect(page.locator('#visual-container section')).toBeVisible();
+
+    await page.locator('#search-toggle').click();
+    await expect(page.locator('#search-bar')).toBeVisible();
+    await page.locator('#search-input').fill('a');
+    await expect(page.locator('#search-clear')).toBeVisible();
+
+    const inputBox = await page.locator('#search-input').boundingBox();
+    expect(inputBox.width, `search input width at ${width}px`).toBeGreaterThanOrEqual(80);
+    for (const selector of [
+      '#search-input', '#search-clear', '#search-case', '#search-whole-word',
+      '#search-prev', '#search-next', '#search-close',
+    ]) {
+      const box = await page.locator(selector).boundingBox();
+      expect(box, `${selector} should be visible at ${width}px`).not.toBeNull();
+      expect(box.x, `${selector} left edge at ${width}px`).toBeGreaterThanOrEqual(0);
+      expect(box.x + box.width, `${selector} right edge at ${width}px`).toBeLessThanOrEqual(width);
+    }
+
+    // The search bar must not cover the open sidebar's header.
+    await page.locator('#search-close').click();
+    await page.locator('#outline-toggle').click();
+    await expect(page.locator('#outline-sidebar')).toBeVisible();
+    await page.locator('#search-toggle').click();
+    await expect(page.locator('#search-bar')).toBeVisible();
+    await page.locator('#outline-close').click({ timeout: 3000 });
+    await expect(page.locator('#outline-sidebar')).toBeHidden();
+  });
+}
+
 test('fills the editor height whatever the document is', async ({ page }) => {
   // A short document in Text mode is where this showed: the app shell declared
   // three grid rows for children of which only two are ever in flow, so the
@@ -684,6 +906,150 @@ test('darkens the page without inverting its artwork', async ({ page }) => {
   // The page is inverted; the image is inverted a second time, back to itself.
   expect(filters.page).toContain('invert(1)');
   expect(filters.image).toContain('invert(1)');
+});
+
+test('double-inverts embedded altChunk iframes and draws page border in dark theme and HC (O19)', async ({ page }) => {
+  await serveDocument(page, 'links.docx', await linksDocument());
+  await page.goto('/scripts/webview-harness.html?fixture=links.docx&theme=dark&vscodeTheme=hc-dark');
+  await expect(page.locator('#visual-container section').first()).toBeVisible();
+  await expect(page.locator('#visual-container iframe')).toHaveCount(1);
+
+  const styles = await page.evaluate(() => {
+    const section = document.querySelector('#visual-container section');
+    const iframe = document.querySelector('#visual-container iframe');
+    return {
+      iframeFilter: getComputedStyle(iframe).filter,
+      borderStyle: getComputedStyle(section).borderTopStyle,
+      borderWidth: getComputedStyle(section).borderTopWidth,
+    };
+  });
+
+  expect(styles.iframeFilter).toContain('invert(1)');
+  expect(styles.borderStyle).toBe('solid');
+  expect(styles.borderWidth).toBe('1px');
+});
+
+test('keeps visual comment popovers inside page bounds and search highlights readable in dark theme (O19)', async ({ page }) => {
+  await page.goto('/scripts/webview-harness.html?fixture=with-comments.docx&theme=dark');
+  await expect(page.locator('#visual-container section').first()).toBeVisible();
+
+  await page.locator('#search-toggle').click();
+  await page.locator('#search-input').fill('reviewer');
+  await expect(page.locator('mark.showdocx-search-current')).toBeVisible();
+  const markColors = await page.locator('mark.showdocx-search-current').evaluate((el) => {
+    const s = getComputedStyle(el);
+    return { bg: s.backgroundColor, color: s.color };
+  });
+  expect(markColors.color).toBe('rgb(255, 255, 255)');
+  expect(markColors.bg).not.toBe('rgba(255, 152, 0, 0.85)');
+
+  await page.locator('#visual-container .showdocx-visual-comment-ref').first().hover();
+  const bounds = await page.evaluate(() => {
+    const section = document.querySelector('#visual-container section').getBoundingClientRect();
+    const popover = document.querySelector('#visual-container .showdocx-visual-comment-popover').getBoundingClientRect();
+    return {
+      fitsHorizontally: popover.left >= section.left && popover.right <= section.right,
+      width: popover.width,
+    };
+  });
+  expect(bounds.width).toBeGreaterThan(0);
+  expect(bounds.fitsHorizontally).toBe(true);
+});
+
+test('syncs .active state on Properties/Search toggles and uses reading font in Text mode (O20)', async ({ page }) => {
+  await page.goto('/scripts/webview-harness.html?mode=text');
+  await expect(page.locator('#text-container')).toContainText('ShowDocx Sample');
+
+  const fontFamily = await page.locator('#text-container').evaluate((el) => getComputedStyle(el).fontFamily);
+  expect(fontFamily).not.toMatch(/Cascadia Code|Consolas/i);
+
+  await page.locator('#properties-toggle').click();
+  await expect(page.locator('#properties-toggle')).toHaveClass(/\bactive\b/);
+  await page.locator('#properties-close').click();
+  await expect(page.locator('#properties-toggle')).not.toHaveClass(/\bactive\b/);
+
+  await page.locator('#search-toggle').click();
+  await expect(page.locator('#search-toggle')).toHaveClass(/\bactive\b/);
+  await page.locator('#search-close').click();
+  await expect(page.locator('#search-toggle')).not.toHaveClass(/\bactive\b/);
+});
+
+test('overlays sidebar drawer at narrow width and keeps search bar below open warnings panel (O23)', async ({ page }) => {
+  await page.setViewportSize({ width: 480, height: 800 });
+  await page.goto('/scripts/webview-harness.html?fixture=with-comments.docx&mode=text');
+  await expect(page.locator('#text-container')).toContainText('Reviewed Document');
+
+  await page.locator('#outline-toggle').click();
+  await expect(page.locator('#outline-sidebar')).toBeVisible();
+  const drawerLayout = await page.evaluate(() => ({
+    sidebarPosition: getComputedStyle(document.getElementById('outline-sidebar')).position,
+    viewportWidth: document.getElementById('viewport').getBoundingClientRect().width,
+  }));
+  expect(drawerLayout.sidebarPosition).toBe('absolute');
+  expect(drawerLayout.viewportWidth).toBeGreaterThanOrEqual(470);
+  await page.locator('#outline-close').click();
+
+  await page.locator('#warnings-button').click();
+  await expect(page.locator('#warnings-panel')).toBeVisible();
+  await page.locator('#search-toggle').click();
+  await expect(page.locator('#search-bar')).toBeVisible();
+
+  const overlapCheck = await page.evaluate(() => {
+    const warnings = document.getElementById('warnings-panel').getBoundingClientRect();
+    const search = document.getElementById('search-bar').getBoundingClientRect();
+    return {
+      belowWarnings: search.top >= warnings.bottom - 1,
+      leftEdge: search.left,
+      rightEdge: search.right,
+    };
+  });
+  expect(overlapCheck.belowWarnings).toBe(true);
+  expect(overlapCheck.leftEdge).toBeGreaterThanOrEqual(0);
+  expect(overlapCheck.rightEdge).toBeLessThanOrEqual(480);
+});
+
+test('wraps Text-mode tables for scrolling, filters Turkish outline headings, and exposes ARIA roles (O27)', async ({ page }) => {
+  await serveDocument(page, 'turkish.docx', await turkishDocument());
+  await page.goto('/scripts/webview-harness.html?fixture=turkish.docx&mode=text');
+  await expect(page.locator('#text-container')).toContainText('hedef');
+
+  await page.locator('#text-container').evaluate((el) => {
+    el.insertAdjacentHTML('beforeend', '<h1>\u0130STANBUL B\u00f6lgesi</h1><h2>IRMAK</h2>');
+  });
+  await page.locator('#outline-toggle').click();
+  await page.locator('#outline-sidebar .sidebar-filter-input').fill('istanbul');
+  await expect(page.locator('#outline-list .outline-item')).toHaveCount(1);
+  await expect(page.locator('#outline-list .outline-bullet')).toHaveAttribute('aria-hidden', 'true');
+  await page.locator('#outline-sidebar .sidebar-filter-input').fill(`${String.fromCharCode(0x131)}rmak`);
+  await expect(page.locator('#outline-list .outline-item')).toHaveCount(1);
+
+  await expect(page.locator('.toolbar-group[role="group"]')).toHaveCount(4);
+  await expect(page.locator('#loading')).toHaveAttribute('role', 'status');
+  await expect(page.locator('#progress-track')).toHaveAttribute('role', 'progressbar');
+  await expect(page.locator('#zoom-reset')).toHaveAttribute('aria-label', /Zoom 100%/);
+
+  const tableDoc = new Document({
+    sections: [{
+      children: [
+        new Table({
+          rows: [
+            new TableRow({
+              children: [
+                new TableCell({ children: [new Paragraph('Col 1')] }),
+                new TableCell({ children: [new Paragraph('Col 2')] }),
+              ],
+            }),
+          ],
+        }),
+      ],
+    }],
+  });
+  await serveDocument(page, 'table.docx', await Packer.toBuffer(tableDoc));
+  await page.goto('/scripts/webview-harness.html?fixture=table.docx&mode=text');
+  await expect(page.locator('#text-container .table-scroll table')).toHaveCount(1);
+  const tableDisplay = await page.locator('#text-container .table-scroll table')
+    .evaluate((el) => getComputedStyle(el).display);
+  expect(tableDisplay).toBe('table');
 });
 
 test('hides the page theme control where it would do nothing', async ({ page }) => {
@@ -1071,6 +1437,105 @@ test('shows a user-safe error for corrupted documents', async ({ page }) => {
   await expect(message).not.toContainText('node_modules');
 });
 
+test('leaves Ctrl+Shift+F free for global search while keeping Ctrl+F and restoring focus on Escape', async ({ page }) => {
+  await page.goto('/scripts/webview-harness.html?mode=text');
+  await expect(page.locator('#text-container')).toContainText('ShowDocx Sample');
+
+  const ctrlShiftFPrevented = await page.evaluate(() => {
+    const event = new window.KeyboardEvent('keydown', {
+      key: 'F',
+      ctrlKey: true,
+      shiftKey: true,
+      cancelable: true,
+    });
+    window.dispatchEvent(event);
+    return event.defaultPrevented;
+  });
+  expect(ctrlShiftFPrevented).toBe(false);
+  await expect(page.locator('#search-bar')).toBeHidden();
+
+  await page.locator('#viewport').focus();
+  await page.keyboard.press('Control+f');
+  await expect(page.locator('#search-bar')).toBeVisible();
+  await expect(page.locator('#search-toggle')).toHaveAttribute('aria-expanded', 'true');
+  await expect(page.locator('#search-count')).toHaveAttribute('aria-live', 'polite');
+
+  await page.keyboard.press('Escape');
+  await expect(page.locator('#search-bar')).toBeHidden();
+  await expect(page.locator('#search-toggle')).toHaveAttribute('aria-expanded', 'false');
+  expect(await page.evaluate(() => document.activeElement?.id)).toBe('viewport');
+});
+
+test('supports keyboard navigation, ARIA states, and focus restoration in comments and outline panels', async ({ page }) => {
+  await page.goto('/scripts/webview-harness.html?fixture=with-comments.docx');
+  await expect(page.locator('#visual-container section')).toBeVisible();
+
+  const commentsToggle = page.locator('#comments-toggle');
+  await expect(commentsToggle).toHaveAttribute('aria-controls', 'comments-sidebar');
+  await expect(commentsToggle).toHaveAttribute('aria-expanded', 'false');
+  await expect(commentsToggle).toHaveAttribute('aria-label', /\(3\)/);
+
+  await commentsToggle.focus();
+  await page.keyboard.press('Enter');
+  await expect(page.locator('#comments-sidebar')).toBeVisible();
+  await expect(commentsToggle).toHaveAttribute('aria-expanded', 'true');
+  await expect(page.locator('.comments-filter-btn[data-comment-filter="all"]')).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.locator('.comments-filter-btn[data-comment-filter="changes"]')).toHaveAttribute('aria-pressed', 'false');
+
+  const anchoredTags = await page.locator('#comments-list .comment-anchored').evaluateAll(
+    (cards) => cards.map((card) => card.tagName),
+  );
+  expect(anchoredTags).toEqual(['BUTTON', 'BUTTON', 'BUTTON']);
+
+  await page.keyboard.press('Escape');
+  await expect(page.locator('#comments-sidebar')).toBeHidden();
+  await expect(commentsToggle).toHaveAttribute('aria-expanded', 'false');
+  expect(await page.evaluate(() => document.activeElement?.id)).toBe('comments-toggle');
+});
+
+test('supports WAI-ARIA menu roles, roving tabindex, and Escape focus restore in context menu', async ({ page }) => {
+  await page.goto('/scripts/webview-harness.html?fixture=with-headings.docx');
+  await expect(page.locator('#visual-container section')).toBeVisible();
+
+  await openMenuOn(page, 'Installation');
+  await expect(page.locator('#context-menu [role="menuitem"]')).toHaveCount(4);
+  await expect(page.locator('#context-menu [role="separator"]')).toHaveCount(1);
+
+  const initialTabs = await page.locator('#context-menu [role="menuitem"]').evaluateAll(
+    (items) => items.map((item) => item.getAttribute('tabindex')),
+  );
+  expect(initialTabs).toEqual(['0', '-1', '-1', '-1']);
+
+  await page.keyboard.press('ArrowDown');
+  const afterDownTabs = await page.locator('#context-menu [role="menuitem"]').evaluateAll(
+    (items) => items.map((item) => item.getAttribute('tabindex')),
+  );
+  expect(afterDownTabs).toEqual(['-1', '0', '-1', '-1']);
+
+  await page.keyboard.press('Escape');
+  await expect(page.locator('#context-menu')).toBeHidden();
+  expect(await page.evaluate(() => document.activeElement?.id)).toBe('viewport');
+});
+
+test('respects prefers-reduced-motion and forced-colors media features', async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: 'reduce', forcedColors: 'active' });
+  await page.goto('/scripts/webview-harness.html?mode=text');
+  await expect(page.locator('#text-container')).toContainText('ShowDocx Sample');
+
+  const spinnerAnimation = await page.locator('.spinner').evaluate(
+    (el) => getComputedStyle(el).animationName,
+  );
+  expect(spinnerAnimation).toBe('none');
+
+  await page.locator('#search-toggle').click();
+  await page.locator('#search-input').fill('ShowDocx');
+  await expect(page.locator('mark.showdocx-search-current')).toBeVisible();
+  const markOutline = await page.locator('mark.showdocx-search-current').evaluate(
+    (el) => getComputedStyle(el).outlineStyle,
+  );
+  expect(markOutline).toBe('solid');
+});
+
 /**
  * Selects a paragraph and opens the menu inside it. Right-clicking outside a
  * selection collapses it, in the viewer as in any editor, so the click has to
@@ -1101,3 +1566,246 @@ async function selectText(page, phrase) {
     selection.addRange(range);
   }, phrase);
 }
+
+/*
+ * Recovering from a failed load: the host reporting an error, the reader
+ * asking to try again, and a chunked transfer that stops arriving.
+ */
+const recoverySettings = { defaultMode: 'visual', defaultZoom: 100, defaultPageTheme: 'paper', maxFileSizeMb: 100, autoReload: true };
+
+/** Splits simple.docx into `count` chunks the page can send itself, and returns its size. */
+async function prepareChunks(page, count) {
+  return page.evaluate(async (count) => {
+    const bytes = new Uint8Array(await (await fetch('/test/fixtures/simple.docx')).arrayBuffer());
+    const size = Math.ceil(bytes.byteLength / count);
+    window.__recoveryChunks = Array.from({ length: count }, (_, index) => bytes.slice(index * size, (index + 1) * size));
+    window.__recoveryBytes = bytes;
+    return bytes.byteLength;
+  }, count);
+}
+
+async function fromHost(page, data) {
+  await page.evaluate((data) => window.dispatchEvent(new MessageEvent('message', { data })), data);
+}
+
+async function sendChunk(page, transferId, index) {
+  await page.evaluate(({ transferId, index }) => window.dispatchEvent(new MessageEvent('message', {
+    data: { type: 'documentChunk', transferId, index, data: window.__recoveryChunks[index] },
+  })), { transferId, index });
+}
+
+async function startTransfer(page, transferId, fileSize, totalChunks) {
+  await fromHost(page, {
+    type: 'documentStart', transferId, fileName: 'simple.docx', fileSize, settings: recoverySettings, reload: true, totalChunks,
+  });
+}
+
+/** Sends the rest of a transfer the view should no longer be waiting for, and checks it stays failed. */
+async function expectLateTransferIgnored(page, transferId, indices) {
+  for (const index of indices) {
+    await sendChunk(page, transferId, index);
+  }
+  await fromHost(page, { type: 'documentEnd', transferId });
+  // Had the transfer been kept, these valid bytes would render and hide the error.
+  await page.waitForTimeout(1_000);
+  await expect(page.locator('#error-state')).toBeVisible();
+  const stats = await page.evaluate((transferId) => window.__showDocxTest.messages
+    .filter((message) => message.type === 'documentStats' && message.transferId === transferId).length, transferId);
+  expect(stats).toBe(0);
+}
+
+test('shows the error the host reports and drops the transfer it interrupted', async ({ page }) => {
+  await page.goto('/scripts/webview-harness.html');
+  await expect(page.locator('#visual-container section')).toBeVisible();
+  const fileSize = await prepareChunks(page, 2);
+
+  await startTransfer(page, 2, fileSize, 2);
+  await fromHost(page, { type: 'hostError', message: 'ShowDocx could not reload simple.docx: the file is locked.' });
+
+  await expect(page.locator('#error-state')).toBeVisible();
+  await expect(page.locator('#error-message')).toHaveText('ShowDocx could not reload simple.docx: the file is locked.');
+  await expect(page.locator('#loading')).toBeHidden();
+  await expect(page.locator('#retry-button')).toBeVisible();
+  await expectLateTransferIgnored(page, 2, [0, 1]);
+});
+
+test('falls back to its own words when the host reports an error without one', async ({ page }) => {
+  await page.goto('/scripts/webview-harness.html');
+  await expect(page.locator('#visual-container section')).toBeVisible();
+
+  await fromHost(page, { type: 'hostError' });
+
+  await expect(page.locator('#error-message')).toHaveText('ShowDocx could not reload the document.');
+});
+
+test('asks the host to try again and shows the document it sends back', async ({ page }) => {
+  await page.goto('/scripts/webview-harness.html?fixture=corrupted.docx');
+  await expect(page.locator('#error-state')).toBeVisible();
+
+  await page.locator('#retry-button').click();
+
+  await expect(page.locator('#loading')).toBeVisible();
+  await expect(page.locator('#error-state')).toBeHidden();
+  await expect.poll(() => page.evaluate(() => window.__showDocxTest.messages
+    .filter((message) => message.type === 'retry').length)).toBe(1);
+
+  // What the host does on retry: read the file again and send it.
+  const fileSize = await prepareChunks(page, 1);
+  await page.evaluate((fileSize) => window.dispatchEvent(new MessageEvent('message', { data: {
+    type: 'document', transferId: 2, fileName: 'simple.docx', fileSize, reload: true,
+    settings: { defaultMode: 'visual', defaultZoom: 100, defaultPageTheme: 'paper', maxFileSizeMb: 100, autoReload: true },
+    data: window.__recoveryBytes,
+  } })), fileSize);
+
+  await expect(page.locator('#visual-container section')).toBeVisible();
+  await expect(page.locator('#error-state')).toBeHidden();
+  await expect(page.locator('#loading')).toBeHidden();
+});
+
+test('gives up on a chunked transfer that stops arriving, but not on a slow one', async ({ page }) => {
+  await page.clock.install();
+  await page.goto('/scripts/webview-harness.html');
+  await expect(page.locator('#visual-container section')).toBeVisible();
+  const fileSize = await prepareChunks(page, 3);
+
+  await startTransfer(page, 2, fileSize, 3);
+  await sendChunk(page, 2, 0);
+  await page.clock.fastForward(29_000);
+  await expect(page.locator('#error-state')).toBeHidden();
+
+  // Each chunk restarts the wait, so a slow but steady transfer is not cut short.
+  await sendChunk(page, 2, 1);
+  await page.clock.fastForward(29_000);
+  await expect(page.locator('#error-state')).toBeHidden();
+  await expect(page.locator('#loading')).toContainText('2/3');
+
+  await page.clock.fastForward(2_000);
+  await expect(page.locator('#error-state')).toBeVisible();
+  await expect(page.locator('#error-message')).toContainText('stopped responding');
+  await expect(page.locator('#retry-button')).toBeVisible();
+  // The host is told, so the failure reaches its log.
+  const reported = await page.evaluate(() => window.__showDocxTest.messages
+    .filter((message) => message.type === 'error')
+    .map((message) => message.message));
+  expect(reported).toEqual(['The document transfer stopped responding. Try reloading the document.']);
+
+  await expectLateTransferIgnored(page, 2, [2]);
+});
+
+test('transfers selected text on Ctrl+F, supports Match Case / Whole Word / Clear / F3, and highlights 0/0 (O48)', async ({ page }) => {
+  await page.goto('/scripts/webview-harness.html?fixture=with-headings.docx');
+  await expect(page.locator('#visual-container section')).toBeVisible();
+
+  await selectText(page, 'Installation');
+  await page.keyboard.press('Control+f');
+  await expect(page.locator('#search-bar')).toBeVisible();
+  await expect(page.locator('#search-input')).toHaveValue(/Installation/);
+  await expect(page.locator('#search-clear')).toBeVisible();
+
+  await page.locator('#search-input').fill('install');
+  await expect(page.locator('#search-count')).toHaveText('1/2');
+
+  await page.locator('#search-case').click();
+  await expect(page.locator('#search-case')).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.locator('#search-count')).toHaveText('0/0');
+  await expect(page.locator('#search-bar')).toHaveClass(/\bsearch-no-matches\b/);
+
+  await page.locator('#search-case').click();
+  await page.locator('#search-whole-word').click();
+  await expect(page.locator('#search-whole-word')).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.locator('#search-count')).toHaveText('0/0');
+
+  await page.locator('#search-input').fill('Installation');
+  await expect(page.locator('#search-count')).toHaveText('1/2');
+  await page.keyboard.press('F3');
+  await expect(page.locator('#search-count')).toHaveText('2/2');
+  await page.keyboard.press('Shift+F3');
+  await expect(page.locator('#search-count')).toHaveText('1/2');
+
+  await page.locator('#search-clear').click();
+  await expect(page.locator('#search-input')).toHaveValue('');
+  await expect(page.locator('#search-clear')).toBeHidden();
+});
+
+test('locks document toolbar controls in error state while keeping Retry enabled (O48)', async ({ page }) => {
+  await page.goto('/scripts/webview-harness.html?fixture=corrupted.docx');
+  await expect(page.locator('#error-state')).toBeVisible();
+
+  for (const selector of [
+    '#mode-visual',
+    '#mode-text',
+    '#outline-toggle',
+    '#comments-toggle',
+    '#properties-toggle',
+    '#search-toggle',
+    '#export-button',
+    '#export-md-button',
+    '#export-pdf-button',
+    '#copy-md-button',
+    '#copy-text-button',
+    '#zoom-in',
+    '#zoom-reset',
+    '#zoom-out',
+  ]) {
+    await expect(page.locator(selector)).toBeDisabled();
+  }
+  await expect(page.locator('#retry-button')).toBeEnabled();
+});
+
+test('preserves Subtitle, custom w:outlineLvl, and levels 7-9 in Text mode Outline with progressive indentation (O49)', async ({ page }) => {
+  const W = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"';
+  const zip = new JSZip();
+  zip.file('[Content_Types].xml', '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+    + '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
+    + '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
+    + '<Default Extension="xml" ContentType="application/xml"/>'
+    + '<Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>'
+    + '<Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/>'
+    + '</Types>');
+  zip.file('_rels/.rels', '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+    + '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+    + '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/>'
+    + '</Relationships>');
+  zip.file('word/_rels/document.xml.rels', '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+    + '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+    + '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>'
+    + '</Relationships>');
+  zip.file('word/styles.xml', `<w:styles ${W}>`
+    + '<w:style w:type="paragraph" w:styleId="Title"><w:name w:val="Title"/></w:style>'
+    + '<w:style w:type="paragraph" w:styleId="Subtitle"><w:name w:val="Subtitle"/></w:style>'
+    + '<w:style w:type="paragraph" w:styleId="Kop1"><w:name w:val="Overskrift 1"/><w:pPr><w:outlineLvl w:val="0"/></w:pPr></w:style>'
+    + '<w:style w:type="paragraph" w:styleId="Deep7"><w:name w:val="Deep 7"/><w:pPr><w:outlineLvl w:val="6"/></w:pPr></w:style>'
+    + '<w:style w:type="paragraph" w:styleId="Deep8"><w:name w:val="Deep 8"/><w:pPr><w:outlineLvl w:val="7"/></w:pPr></w:style>'
+    + '<w:style w:type="paragraph" w:styleId="Deep9"><w:name w:val="Deep 9"/><w:pPr><w:outlineLvl w:val="8"/></w:pPr></w:style>'
+    + '</w:styles>');
+  zip.file('word/document.xml', `<w:document ${W}><w:body>`
+    + '<w:p><w:pPr><w:pStyle w:val="Title"/></w:pPr><w:r><w:t>Doc Title</w:t></w:r></w:p>'
+    + '<w:p><w:pPr><w:pStyle w:val="Subtitle"/></w:pPr><w:r><w:t>Doc Subtitle</w:t></w:r></w:p>'
+    + '<w:p><w:pPr><w:pStyle w:val="Kop1"/></w:pPr><w:r><w:t>Localized Heading</w:t></w:r></w:p>'
+    + '<w:p><w:pPr><w:pStyle w:val="Deep7"/></w:pPr><w:r><w:t>Depth 7</w:t></w:r></w:p>'
+    + '<w:p><w:pPr><w:pStyle w:val="Deep8"/></w:pPr><w:r><w:t>Depth 8</w:t></w:r></w:p>'
+    + '<w:p><w:pPr><w:pStyle w:val="Deep9"/></w:pPr><w:r><w:t>Depth 9</w:t></w:r></w:p>'
+    + '</w:body></w:document>');
+
+  await serveDocument(page, 'custom-outline.docx', await zip.generateAsync({ type: 'nodebuffer' }));
+  await page.goto('/scripts/webview-harness.html?fixture=custom-outline.docx&mode=text');
+  await expect(page.locator('#text-container')).toContainText('Doc Subtitle');
+
+  await page.locator('#outline-toggle').click();
+  await expect(page.locator('#outline-list .outline-item')).toHaveCount(6);
+  const paddings = await page.locator('#outline-list .outline-item').evaluateAll((items) => items.map((el) => ({
+    text: el.textContent.trim(),
+    level: [...el.classList].find((name) => name.startsWith('outline-level-')),
+    paddingLeft: Number.parseFloat(getComputedStyle(el).paddingLeft),
+  })));
+  expect(paddings.map((item) => item.level)).toEqual([
+    'outline-level-1',
+    'outline-level-2',
+    'outline-level-1',
+    'outline-level-7',
+    'outline-level-8',
+    'outline-level-9',
+  ]);
+  expect(paddings[4].paddingLeft).toBeGreaterThan(paddings[3].paddingLeft);
+  expect(paddings[5].paddingLeft).toBeGreaterThan(paddings[4].paddingLeft);
+});
