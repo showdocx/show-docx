@@ -53,7 +53,18 @@ describe('Environment isolation and type-aware linting (O36, O37)', function () 
   // Type-aware ESLint and ts.createProgram parse the project once on cold start.
   this.timeout(20_000);
 
-  const eslint = new ESLint({ cwd: ROOT });
+  // These tests lint in-memory probes under real file paths. With CI=true, typescript-eslint
+  // otherwise infers a single run and types each file from its contents on disk, so a probe's
+  // own promises would go unchecked. Keep the program in step with the text being linted.
+  const eslint = new ESLint({
+    cwd: ROOT,
+    overrideConfig: [
+      {
+        files: ['**/*.ts'],
+        languageOptions: { parserOptions: { disallowAutomaticSingleRunInference: true } },
+      },
+    ],
+  });
 
   async function lintRuleIds(relPath: string, code: string): Promise<string[]> {
     const [result] = await eslint.lintText(code, { filePath: path.join(ROOT, relPath) });
