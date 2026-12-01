@@ -215,7 +215,7 @@ npm run verify
 npm run package
 ```
 
-Use Node.js 20.19 or newer (`.nvmrc`); a dev container is provided in `.devcontainer/`.
+Use Node.js 22 or newer (`.nvmrc`); a dev container is provided in `.devcontainer/`.
 
 Press `F5` in VS Code to start the Extension Development Host and open `test/workspace/simple.docx`.
 

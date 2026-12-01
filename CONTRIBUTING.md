@@ -2,7 +2,7 @@
 
 ## Requirements
 
-- Node.js 20.19 or newer (see `.nvmrc`; `engines.node` enforces it). The extension itself targets Node 18, the runtime of VS Code 1.85, which is why `@types/node` stays on 18.x
+- Node.js 22 or newer (see `.nvmrc`; `engines.node` enforces it, and `@vscode/vsce` 4 requires it). The extension itself targets Node 18, the runtime of VS Code 1.85, which is why `@types/node` stays on 18.x
 - npm
 - Visual Studio Code 1.85 or newer
 - Chromium installed through Playwright
@@ -14,7 +14,7 @@ npm ci
 npx playwright install chromium
 ```
 
-The fixtures the tests read are committed, so there is nothing to generate before the first run. Press `F5` in VS Code to launch the Extension Development Host. A dev container (`.devcontainer/`) installs Node 20, Xvfb and the browser dependencies for you.
+The fixtures the tests read are committed, so there is nothing to generate before the first run. Press `F5` in VS Code to launch the Extension Development Host. A dev container (`.devcontainer/`) installs Node 22, Xvfb and the browser dependencies for you.
 
 ## Before a Pull Request
 
