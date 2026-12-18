@@ -622,7 +622,9 @@ describe('loadAndValidateZip scaling and protection', () => {
   });
 
   it('rejects a zip bomb with small compressed size and huge uncompressed entry', async function () {
-    this.timeout(15_000);
+    // Inflating 100 MB takes about 2 s plainly, but 7-13 s under c8 on CI runners,
+    // which pushed past a 15 s limit and failed the v1.3.0 release checks.
+    this.timeout(60_000);
     const zip = new JSZip();
     zip.file('word/document.xml', 'x'.repeat(105 * 1024 * 1024));
     const data = await zip.generateAsync({ type: 'uint8array', compression: 'DEFLATE', compressionOptions: { level: 9 } });

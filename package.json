@@ -528,7 +528,7 @@
     "@vscode/codicons": "^0.0.45",
     "@xmldom/xmldom": "^0.9.12",
     "docx-preview": "0.3.7",
-    "dompurify": "^3.4.17",
+    "dompurify": "^3.5.1",
     "jszip": "^3.10.1",
     "mammoth": "^1.13.0",
     "yauzl": "^3.4.0"
